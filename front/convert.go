@@ -80,15 +80,30 @@ func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT) *envT {
 		breakBindings:    BindingsT{}}
 }
 
-func (env *envT) bindVar(ident *ast.Ident) *VariableT {
-	return bindIdent(env.bindings, ident, env.typeInfo)
+// Bind a variable declared in the source.  An aggregate variable does
+// not need a cell, as assigning to it copies into the aggregate that it
+// already refers to (see PointerLhsT).
+func (env *envT) bindLocalVar(ident *ast.Ident) *VariableT {
+	vart := bindIdent(env.bindings, ident, env.typeInfo)
+	if !isAggregateType(env.typeInfo.ObjectOf(ident).Type()) {
+		vart.Type = types.NewPointer(vart.Type)
+		env.addMakeCell(vart)
+	}
+	return vart
 }
 
-func (env *envT) bindCellVar(ident *ast.Ident) *VariableT {
-	vart := env.bindVar(ident)
-	vart.Flags["cell"] = true
-	env.addMakeCell(vart)
-	return vart
+// Bind a variable declared in the source to an initial value.  If
+// 'copyValue' is true an aggregate value is copied.
+func (env *envT) bindLocalVarToValue(ident *ast.Ident, value NodeT, copyValue bool, calls *CallsT) {
+	vart := env.bindLocalVar(ident)
+	if IsCellVariable(vart) {
+		calls.BuildNoOutputCall("cellSet", vart, value)
+	} else {
+		if copyValue {
+			value = freshAggregateCopy(value, vart.Type, calls)
+		}
+		calls.BuildVarCall("let", vart, value)
+	}
 }
 
 func (env *envT) addMakeCell(vart *VariableT) {
@@ -145,12 +160,7 @@ func makeFieldVars(fields []*ast.Field, isParams bool, env *envT, calls *CallsT)
 			paramVarType := env.typeInfo.Defs[ident].Type() // .Underlying()
 			paramVar := MakeVariable(ident.Name, paramVarType)
 			vars = append(vars, paramVar)
-			cellVar := env.bindCellVar(ident)
-			var value NodeT = MakeReferenceNode(paramVar)
-			if isParams {
-				value = freshAggregateCopy(value, paramVarType, calls)
-			}
-			calls.BuildNoOutputCall("cellSet", cellVar, value)
+			env.bindLocalVarToValue(ident, MakeReferenceNode(paramVar), isParams, calls)
 		}
 	}
 	return vars
@@ -176,18 +186,19 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 						values = cpsArguments(spec.Values, env, calls)
 					}
 					for i, ident := range spec.Names {
-						cellVar := env.bindCellVar(ident)
-						var value any
-						if spec.Values == nil {
-							valueVar := CopyVariable(cellVar)
-							delete(valueVar.Flags, "cell") // It isn't a cell.
-							calls.AddCall(LookupPrimop("defaultValue"), []*VariableT{valueVar}, nil)
-							// value = MakeLiteral(big.NewInt(0), cellVar.Type)
-							value = valueVar
-						} else {
-							value = freshAggregateCopy(values[i], cellVar.Type, calls)
+						if spec.Values != nil {
+							env.bindLocalVarToValue(ident, values[i], true, calls)
+							continue
 						}
-						calls.BuildNoOutputCall("cellSet", cellVar, value)
+						vart := env.bindLocalVar(ident)
+						defaultValue := LookupPrimop("defaultValue")
+						if IsCellVariable(vart) {
+							valueVar := MakeVariable(ident.Name, CellContentsType(vart))
+							calls.AddCall(defaultValue, []*VariableT{valueVar}, nil)
+							calls.BuildNoOutputCall("cellSet", vart, valueVar)
+						} else {
+							calls.AddCall(defaultValue, []*VariableT{vart}, nil)
+						}
 					}
 				}
 			case token.CONST:
@@ -358,7 +369,7 @@ func cpsBlock(statements []ast.Stmt, env *envT, calls *CallsT) {
 func cpsBlockLabels(labels []*ast.Ident, blocks [][]ast.Stmt, env *envT, calls *CallsT) {
 	vars := []*VariableT{}
 	for _, label := range labels {
-		labelVar := env.bindVar(label)
+		labelVar := bindIdent(env.bindings, label, env.typeInfo)
 		labelVar.Flags["label"] = true
 		vars = append(vars, labelVar)
 	}
@@ -638,8 +649,7 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	var valueLhs LhsT
 	if rangeStmt.Tok == token.ILLEGAL {
 		// We make an LHS with an unbound variable.
-		keyVar := MakeVariable("key", types.Typ[types.Int], rangeStmt.For)
-		keyVar.Flags["cell"] = true
+		keyVar := MakeVariable("key", types.NewPointer(types.Typ[types.Int]), rangeStmt.For)
 		env.addMakeCell(keyVar)
 		keyLhs = &PointerLhsT{"cellRef", "cellSet", keyVar, rangeStmt.For, true}
 	} else {
@@ -822,7 +832,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			switch operand := operand.(type) {
 			case *ast.Ident:
 				vart := env.lookupVar(operand)
-				if vart != nil && vart.HasFlag("cell") {
+				if vart != nil && IsCellVariable(vart) {
 					return []NodeT{MakeReferenceNode(vart)}
 				}
 			case *ast.IndexExpr, *ast.StarExpr:
@@ -939,8 +949,8 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 		if vart.HasFlag("var") || !isCalled {
 			vart = calls.BuildCall("packageRef", vart.Name, vart.Type, vart)
 		}
-	} else if vart.HasFlag("cell") {
-		vart = calls.BuildCall("cellRef", vart.Name, vart.Type, vart)
+	} else if IsCellVariable(vart) {
+		vart = calls.BuildCall("cellRef", vart.Name, CellContentsType(vart), vart)
 	}
 	return MakeReferenceNode(vart)
 }
@@ -1142,19 +1152,22 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 	astNode = ast.Unparen(astNode) // remove any parens
 	switch x := astNode.(type) {
 	case *ast.Ident:
-		cellVar := env.lookupVar(x)
+		vart := env.lookupVar(x)
 		isNew := false
-		if cellVar == nil {
+		if vart == nil {
 			if !newOkay {
 				panic(fmt.Sprintf("unbound variable %s", x.Name))
 			}
-			cellVar = env.bindCellVar(x)
+			vart = env.bindLocalVar(x)
 			isNew = true
 		}
-		if cellVar.HasFlag("cell") {
-			return &PointerLhsT{"cellRef", "cellSet", cellVar, x.NamePos, isNew}
-		} else if cellVar.HasFlag("package") {
-			return &PointerLhsT{"packageRef", "packageSet", cellVar, x.NamePos, isNew}
+		if IsCellVariable(vart) {
+			return &PointerLhsT{"cellRef", "cellSet", vart, x.NamePos, isNew}
+		} else if vart.HasFlag("package") {
+			return &PointerLhsT{"packageRef", "packageSet", vart, x.NamePos, isNew}
+		} else if isAggregateType(vart.Type) {
+			// The variable is the aggregate's value; see bindLocalVar.
+			return &PointerLhsT{"", "", vart, x.NamePos, isNew}
 		} else {
 			panic("non-cell variable in LHS")
 		}
@@ -1257,7 +1270,10 @@ func (lhs *PointerLhsT) read(calls *CallsT) NodeT {
 func (lhs *PointerLhsT) write(value NodeT, calls *CallsT) {
 	if isAggregateType(lhs.valueType()) {
 		if lhs.isNew {
+			// A new aggregate variable, bound to a copy.
 			value = freshAggregateCopy(value, lhs.valueType(), calls)
+			calls.BuildVarCall("let", lhs.pointer, value)
+			return
 		} else {
 			calls.BuildNoOutputCall("copyAggregate", lhs.read(calls), value)
 			calls.SetLastSource(lhs.source)
@@ -1288,11 +1304,11 @@ func freshAggregateCopy(value NodeT, typ types.Type, calls *CallsT) NodeT {
 	return MakeReferenceNode(copyVar)
 }
 
-// Hack forced by our not giving cells the pointer type that
-// they really have.
-
+// 'pointer' is a pointer to the value, except for an aggregate part or
+// variable, where it is the value itself.  Package variables do not
+// yet have pointer types.
 func (lhs *PointerLhsT) valueType() types.Type {
-	if lhs.readPrimop == "cellRef" || lhs.readPrimop == "packageRef" || lhs.readPrimop == "" {
+	if lhs.readPrimop == "" || lhs.readPrimop == "packageRef" {
 		return lhs.pointer.Type
 	} else {
 		return lhs.pointer.Type.(*types.Pointer).Elem()

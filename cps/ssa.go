@@ -257,7 +257,7 @@ func simplifyBlockCells(
 
 	start := block.start
 	for _, cellVar := range block.phiVars {
-		phiVar := MakeVariable(cellVar.Name, cellVar.Type)
+		phiVar := MakeVariable(cellVar.Name, CellContentsType(cellVar))
 		phiVar.Binder = start
 		start.Outputs = append(start.Outputs, phiVar)
 		values.setValue(cellVar, phiVar)

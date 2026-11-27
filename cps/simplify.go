@@ -320,7 +320,7 @@ func replaceCellSet(call *CallNodeT) *VariableT {
 	cellRef := call.Inputs[0]
 	cellVar := cellRef.(*ReferenceNodeT).Variable
 	value := DetachInput(call.Inputs[1])
-	valueVar := MakeVariable(cellVar.Name, cellVar.Type)
+	valueVar := MakeVariable(cellVar.Name, CellContentsType(cellVar))
 	call.Outputs = []*VariableT{valueVar}
 	valueVar.Binder = call
 	call.Primop = LookupPrimop("let")

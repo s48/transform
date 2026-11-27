@@ -152,7 +152,7 @@ func addStackFrameRefs(block *frameBlockT, procFrameVar *VariableT) {
 	for call := block.start; call != block.end; call = call.Next[0] {
 		for _, node := range call.Inputs {
 			if IsProcLambdaNode(node) {
-				AddStackFrames(node.(*CallNodeT), frameVar.Type)
+				AddStackFrames(node.(*CallNodeT), CellContentsType(frameVar))
 			}
 		}
 		if IsStackAllocator(call.Primop) {
@@ -183,15 +183,15 @@ func addStackFrameRefs(block *frameBlockT, procFrameVar *VariableT) {
 
 func addFramePush(call *CallNodeT, outerFrameVar *VariableT) *VariableT {
 	frameType := outerFrameVar.Type
-	_, isCell := outerFrameVar.Flags["cell"]
-	if isCell {
+	if IsCellVariable(outerFrameVar) {
+		frameType = CellContentsType(outerFrameVar)
 		temp := MakeVariable("frame", frameType)
 		call = insertCall(call.Next[0], "cellRef", temp, outerFrameVar)
 		outerFrameVar = temp
 	}
 	frameVar := MakeVariable("frame", frameType)
 	call = insertCall(call.Next[0], "framePush", frameVar, outerFrameVar)
-	cellFrameVar := MakeCellVariable("frame", frameType)
+	cellFrameVar := MakeVariable("frame", types.NewPointer(frameType))
 	insertCall(call.Next[0], "cellSet", nil, cellFrameVar, frameVar)
 	MarkChanged(call)
 	return cellFrameVar
@@ -208,7 +208,7 @@ func jumpFrameVar(from *frameBlockT, to *frameBlockT) *VariableT {
 
 func addFramePop(call *CallNodeT, frameVar *VariableT) {
 	parent := call.Parent()
-	temp := MakeVariable("frame", frameVar.Type)
+	temp := MakeVariable("frame", CellContentsType(frameVar))
 	insertCall(call, "cellRef", temp, frameVar)
 	insertCall(call, "framePop", nil, temp)
 	MarkChanged(parent)
@@ -219,7 +219,7 @@ func addFramePop(call *CallNodeT, frameVar *VariableT) {
 // it is put at the end.
 
 func addFrameInput(call *CallNodeT, frameVar *VariableT) {
-	temp := MakeVariable("v", frameVar.Type)
+	temp := MakeVariable("v", CellContentsType(frameVar))
 	insertCall(call, "cellRef", temp, frameVar)
 	inputs := call.Inputs
 	index := len(inputs)

@@ -414,14 +414,27 @@ func MakeVariable(name string, typ types.Type, source ...token.Pos) *VariableT {
 }
 
 // A 'cell' variable is one that holds the value of a variable in
-// the source, allowing that variable to be set.  The type of a
-// cell variable is the type of the contents, not of the cell itself
-// (we know it's a cell).
+// the source, allowing that variable to be set.  Its type is a pointer
+// to the type of the contents, which is what a cell is, and it is
+// bound by a 'makeCell' call.
 
-func MakeCellVariable(name string, typ types.Type, source ...token.Pos) *VariableT {
-	result := MakeVariable(name, typ, source...)
-	result.Flags["cell"] = true
-	return result
+func IsCellVariable(vart *VariableT) bool {
+	return vart.Binder != nil && vart.Binder.Primop.Name() == "makeCell"
+}
+
+// A pointer type.  *types.Pointer is one, and so must be any pointer
+// type that a back end converts types to.
+type PointerTypeT interface {
+	types.Type
+	Elem() types.Type
+}
+
+// The type of the value held in a cell.
+func CellContentsType(cellVar *VariableT) types.Type {
+	if !IsCellVariable(cellVar) {
+		panic(fmt.Sprintf("%s is not a cell variable", cellVar))
+	}
+	return cellVar.Type.(PointerTypeT).Elem()
 }
 
 func CopyVariable(vart *VariableT) *VariableT {
