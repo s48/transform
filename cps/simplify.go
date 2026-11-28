@@ -7,6 +7,9 @@ package cps
 
 import (
 	"fmt"
+	"go/constant"
+	"go/token"
+	"go/types"
 )
 
 func simplifyCall(call *CallNodeT) {
@@ -415,4 +418,61 @@ func setOutputs(call *CallNodeT, outputs []*VariableT) {
 	for _, vart := range outputs {
 		vart.Binder = call
 	}
+}
+
+//----------------------------------------------------------------
+// Constant folding
+
+// A fixed-size integer type.  Any integer type that a back end
+// converts types to must be one, so that constant folding can wrap
+// results to the type's range.
+type IntegerTypeT interface {
+	types.Type
+	IntegerSize() (numBytes int, signed bool)
+}
+
+// Wraps an integer literal's value to its type's range, as the
+// arithmetic does at run time.  Literals whose type is not an
+// IntegerTypeT are left as they are.
+func WrapIntLiteral(lit *LiteralNodeT) {
+	typ, okay := lit.Type.(IntegerTypeT)
+	if !okay || lit.Constant().Kind() != constant.Int {
+		return
+	}
+	numBytes, signed := typ.IntegerSize()
+	one := constant.MakeInt64(1)
+	modulus := constant.Shift(one, token.SHL, uint(numBytes*8))
+	mask := constant.BinaryOp(modulus, token.SUB, one)
+	// AND treats negative values as two's complement.
+	value := constant.BinaryOp(lit.Constant(), token.AND, mask)
+	if signed {
+		half := constant.Shift(one, token.SHL, uint(numBytes*8-1))
+		if constant.Compare(half, token.LEQ, value) {
+			value = constant.BinaryOp(value, token.SUB, modulus)
+		}
+	}
+	lit.Value = value
+}
+
+// Dividing by a constant zero is a compile-time error.  Go rejects it
+// when the divisor is a constant expression, but a zero divisor can
+// also come from propagating constants.
+func CheckDivisor(call *CallNodeT) {
+	name := call.Primop.Name()
+	y := call.Inputs[1]
+	if (name == "/" || name == "%") && IsLiteralNode(y) &&
+		constant.Sign(y.(*LiteralNodeT).Constant()) == 0 {
+		panic(fmt.Sprintf("%sdivision by zero", sourcePrefix(call)))
+	}
+}
+
+// "file:line:column: " for 'call', or "" if it has no position.
+func sourcePrefix(call *CallNodeT) string {
+	if call.source != 0 && TheFileSet != nil {
+		position := TheFileSet.Position(call.source)
+		if position.IsValid() {
+			return position.String() + ": "
+		}
+	}
+	return ""
 }
