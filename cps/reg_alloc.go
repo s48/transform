@@ -917,17 +917,21 @@ func (alloc *allocatorT) addAnchorLink(
 	return link
 }
 
+// Finds the registers that each call clobbers, and checks that fixed
+// registers are used safely.
 func (alloc *allocatorT) findClobbers(blocks []*regBlockT) {
 	alloc.clobbers = map[int][]RegisterT{}
 	for _, block := range blocks {
 		for i, call := range block.calls {
+			var clobbered []RegisterT
 			primop, ok := call.Primop.(ClobbersRegistersT)
 			if ok {
-				alloc.clobbers[block.startIndex+2*i+1] = primop.ClobberedRegisters(call)
+				clobbered = primop.ClobberedRegisters(call)
+				alloc.clobbers[block.startIndex+2*i+1] = clobbered
 			}
+			checkFixedRegisters(block, i, clobbered)
 		}
 	}
-	checkFixedRegisters(blocks, alloc.clobbers)
 }
 
 // Values are moved to and from fixed registers without checking whether
@@ -936,7 +940,7 @@ func (alloc *allocatorT) findClobbers(blocks []*regBlockT) {
 // registers are meant: a procedure call clobbers every register that it
 // passes values in, a return ends the procedure, and the parameters are
 // set at its start.  Any use of fixed registers must follow these rules,
-// or it panics here:
+// or this panics:
 //   - A call that has any fixed inputs has only fixed inputs, other than
 //     those that do not need a register.  Otherwise a non-fixed input could
 //     be in the register that a fixed input is moved to.
@@ -947,45 +951,43 @@ func (alloc *allocatorT) findClobbers(blocks []*regBlockT) {
 //     procedure's lambda is.
 //
 // Jumps are not checked, as their inputs are moved by the jump.
-func checkFixedRegisters(blocks []*regBlockT, clobbers map[int][]RegisterT) {
-	for _, block := range blocks {
-		for i, call := range block.calls {
-			if call.Primop.Name() == "jump" {
-				continue
-			}
-			clobbered := clobbers[block.startIndex+2*i+1]
-			inputs := block.inputSpecs[i]
-			hasFixed := slices.ContainsFunc(inputs, func(spec *RegUseSpecT) bool {
-				return spec != nil && spec.Fixed != nil
-			})
-			if hasFixed {
-				for _, spec := range inputs {
-					if spec == nil {
-						continue
-					}
-					if spec.Fixed == nil {
-						panic(fmt.Sprintf("call %s has both fixed and non-fixed inputs", CallString(call)))
-					}
-					if !(call == block.end && len(block.next) == 0) &&
-						!slices.Contains(clobbered, spec.Fixed) {
-						panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed input",
-							CallString(call), spec.Fixed))
-					}
-				}
-			}
-			for _, spec := range block.outputSpecs[i] {
-				if spec == nil || spec.Fixed == nil {
-					continue
-				}
-				if spec.PhaseOffset != LateRegUse {
-					panic(fmt.Sprintf("call %s has an early fixed output in %s",
-						CallString(call), spec.Fixed))
-				}
-				if !(i == 0 && len(block.previous) == 0) && !slices.Contains(clobbered, spec.Fixed) {
-					panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed output",
-						CallString(call), spec.Fixed))
-				}
-			}
+// 'clobbered' is what the i'th call in the block clobbers.
+func checkFixedRegisters(block *regBlockT, i int, clobbered []RegisterT) {
+	call := block.calls[i]
+	if call.Primop.Name() == "jump" {
+		return
+	}
+	for _, spec := range block.outputSpecs[i] {
+		if spec == nil || spec.Fixed == nil {
+			continue
+		}
+		if spec.PhaseOffset != LateRegUse {
+			panic(fmt.Sprintf("call %s has an early fixed output in %s",
+				CallString(call), spec.Fixed))
+		}
+		if !(i == 0 && len(block.previous) == 0) && !slices.Contains(clobbered, spec.Fixed) {
+			panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed output",
+				CallString(call), spec.Fixed))
+		}
+	}
+	inputs := block.inputSpecs[i]
+	hasFixed := slices.ContainsFunc(inputs, func(spec *RegUseSpecT) bool {
+		return spec != nil && spec.Fixed != nil
+	})
+	if !hasFixed {
+		return
+	}
+	for _, spec := range inputs {
+		if spec == nil {
+			continue
+		}
+		if spec.Fixed == nil {
+			panic(fmt.Sprintf("call %s has both fixed and non-fixed inputs", CallString(call)))
+		}
+		if !(call == block.end && len(block.next) == 0) &&
+			!slices.Contains(clobbered, spec.Fixed) {
+			panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed input",
+				CallString(call), spec.Fixed))
 		}
 	}
 }
