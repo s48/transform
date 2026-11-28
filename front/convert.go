@@ -668,6 +668,13 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	rangeVal, rangeType = derefArrayPointer(rangeVal, rangeType, calls)
 	switch rangeType := rangeType.Underlying().(type) {
 	case *types.Slice:
+		// The range expression is evaluated once, so a value variable
+		// gets the elements of a copy of the slice, which assigning to
+		// the slice in the loop does not change.  The length is only
+		// read once.
+		if valueLhs != nil {
+			rangeVal = freshAggregateCopy(rangeVal, rangeType, calls)
+		}
 		rangeLimit = MakeReferenceNode(calls.BuildCall("len", "len", types.Typ[types.Int], rangeVal))
 		indexPrimop = "sliceIndex"
 	case *types.Array:
@@ -867,23 +874,36 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		// The type of the expression is the type expression.
 		return []NodeT{MakeLiteral(nil, env.typeInfo.Types[x].Type)}
 	case *ast.SliceExpr:
-		slice := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
-		var low NodeT
-		if x.Low == nil {
-			low = MakeLiteral(big.NewInt(0), types.Typ[types.Int])
-		} else {
-			low = cpsArguments([]ast.Expr{x.Low}, env, calls)[0]
+		// slice(x, low, high, max), with the defaults filled in.  The
+		// back end checks the bounds.
+		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+		value, valueType := derefArrayPointer(value, env.typeInfo.Types[x.X].Type, calls)
+		intType := types.Typ[types.Int]
+		var length, capacity func() NodeT
+		switch valueType := valueType.Underlying().(type) {
+		case *types.Array:
+			length = func() NodeT { return MakeLiteral(big.NewInt(valueType.Len()), intType) }
+			capacity = length
+		case *types.Slice:
+			length = func() NodeT {
+				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
+			}
+			capacity = func() NodeT {
+				return makeExprTypeCall("cap", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
+			}
+		default:
+			panic(fmt.Sprintf("slicing a %s is not supported at %s", valueType, source(x.Pos())))
 		}
-		var high NodeT
-		if x.High == nil {
-			high = makeExprTypeCall("len", x.Rbrack, types.Typ[types.Int], env, calls, CopyNodeTree(slice))[0]
-		} else {
-			high = cpsArguments([]ast.Expr{x.High}, env, calls)[0]
+		bound := func(expr ast.Expr, missing func() NodeT) NodeT {
+			if expr == nil {
+				return missing()
+			}
+			return cpsArguments([]ast.Expr{expr}, env, calls)[0]
 		}
-		size := makeExprTypeCall("-", x.Rbrack, types.Typ[types.Int], env, calls, high, CopyNodeTree(low))[0]
-		pointerType := types.NewPointer(env.typeInfo.Types[x.X].Type)
-		pointer := makeExprTypeCall("sliceIndex", x.Lbrack, pointerType, env, calls, slice, low)[0]
-		return makeExprCall("makeSlice", x.Lbrack, x, env, calls, pointer, size)
+		low := bound(x.Low, func() NodeT { return MakeLiteral(big.NewInt(0), intType) })
+		high := bound(x.High, length)
+		max := bound(x.Max, capacity)
+		return makeExprCall("slice", x.Lbrack, x, env, calls, value, low, high, max)
 	case *ast.FuncLit: // .Type *FuncType   .Body *BlockStmt
 		return []NodeT{CpsFunc("@", x.Type, x.Body, env.typeInfo.Types[x].Type, env)}
 	case *ast.SelectorExpr:
@@ -1283,10 +1303,11 @@ func (lhs *PointerLhsT) write(value NodeT, calls *CallsT) {
 	calls.BuildNoOutputCall(lhs.writePrimop, lhs.pointer, value)
 }
 
-// Arrays and structs.
+// Arrays, structs, and slices.  A slice is a record of a pointer to its
+// data, its length, and its capacity.
 func isAggregateType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
-	case *types.Array, *types.Struct:
+	case *types.Array, *types.Struct, *types.Slice:
 		return true
 	}
 	return false
