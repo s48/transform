@@ -256,8 +256,8 @@ func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl) {
 		switch decl.Tok {
 		case token.VAR:
 			frontEnd.processVarDecl(decl)
-		case token.IMPORT, token.CONST:
-			// IMPORT and CONST are handled by Go.
+		case token.IMPORT, token.CONST, token.TYPE:
+			// IMPORT, CONST, and TYPE are handled by Go.
 		default:
 			panic(fmt.Sprintf("have unhandled ast.GenDecl '%v'", decl.Tok))
 		}

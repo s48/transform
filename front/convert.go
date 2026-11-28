@@ -201,7 +201,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 						}
 					}
 				}
-			case token.CONST:
+			case token.CONST, token.TYPE:
 				// Do nothing: we assume that the Go front end has taken care of it.
 			default:
 				panic(fmt.Sprintf("unrecognized declaration at %s", source(decl.TokPos)))
@@ -1013,6 +1013,9 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	if typeAndValue.Value != nil {
 		return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
 	}
+	if env.typeInfo.Types[callExpr.Fun].IsType() {
+		return cpsConversion(callExpr, env, calls)
+	}
 	length, isArrayLength := arrayLength(callExpr, env)
 	if isArrayLength {
 		// The argument contains a call, so it is evaluated for that.
@@ -1048,6 +1051,20 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	calls.AddCall(primop.(PrimopT), resultVars, args)
 	calls.SetLastSource(callExpr.Lparen)
 	return results
+}
+
+// T(x), converting x to type T.  Only conversions to types whose
+// underlying type is a basic type are handled.  They use the primop
+// named for that type, such as "int8", so a named type is converted like
+// its underlying type, and the result has the named type.
+func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
+	target := env.typeInfo.Types[callExpr].Type
+	basic, isBasic := target.Underlying().(*types.Basic)
+	if !isBasic {
+		panic(fmt.Sprintf("conversion to %s is not supported at %s", target, source(callExpr.Pos())))
+	}
+	value := cpsArguments(callExpr.Args, env, calls)[0]
+	return makeExprCall(basic.Name(), callExpr.Lparen, callExpr, env, calls, value)
 }
 
 // If this is a call to the builtin len or cap on an array or a pointer
