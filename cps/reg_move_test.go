@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -282,6 +283,7 @@ func TestFixedRegisters(t *testing.T) {
 	block.addTestCall([]*VariableT{x}, EarlyRegUse, []*VariableT{y}, LateRegUse)
 	setTestFixed(block.inputSpecs[1])
 	setTestFixed(block.outputSpecs[1])
+	block.end.Primop = testCallPrimopT{}
 	block.addTestCall([]*VariableT{x, y}, EarlyRegUse, nil, LateRegUse)
 	alloc := allocateTestBlocks([]*regBlockT{block})
 	checkAllocation(t, alloc)
@@ -405,6 +407,7 @@ func TestPreferenceLoopDepth(t *testing.T) {
 		loop.addTestCall(nil, EarlyRegUse, []*VariableT{tv}, LateRegUse)
 		loop.addTestCall([]*VariableT{tv}, EarlyRegUse, nil, LateRegUse)
 		setTestFixed(loop.inputSpecs[2])
+		loop.end.Primop = testCallPrimopT{}
 		back := makeRegBlock()
 		back.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
 		exit := makeRegBlock()
@@ -458,6 +461,7 @@ func TestFixedUseInLoop(t *testing.T) {
 	loop.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
 	loop.addTestCall([]*VariableT{v}, EarlyRegUse, nil, LateRegUse)
 	setTestFixed(loop.inputSpecs[1])
+	loop.end.Primop = testCallPrimopT{}
 	back := makeRegBlock()
 	back.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
 	exit := makeRegBlock()
@@ -487,4 +491,46 @@ func (alloc *allocatorT) allLinks() []*linkT {
 	}
 	return append(links, slices.SortedFunc(maps.Keys(alloc.unchainedLinks),
 		func(x, y *linkT) int { return x.id - y.id })...)
+}
+
+// Fixed registers that break the rules in checkFixedRegisters panic.  Each
+// has a fixed register in a call that is neither the first nor the last.
+func TestFixedRegisterRules(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string // part of the panic's message
+		setup   func(block *regBlockT)
+	}{
+		{"mixed inputs", "both fixed and non-fixed", func(block *regBlockT) {
+			block.inputSpecs[1][0] = &RegUseSpecT{PhaseOffset: EarlyRegUse, Class: testClass,
+				Fixed: testFixedRegisters[0]}
+			block.end.Primop = testCallPrimopT{}
+		}},
+		{"unclobbered input", "of a fixed input", func(block *regBlockT) { setTestFixed(block.inputSpecs[1]) }},
+		{"unclobbered output", "of a fixed output", func(block *regBlockT) { setTestFixed(block.outputSpecs[1]) }},
+		{"early output", "early fixed output", func(block *regBlockT) {
+			setTestFixed(block.outputSpecs[1])
+			block.outputSpecs[1][0].PhaseOffset = EarlyRegUse
+			block.end.Primop = testCallPrimopT{}
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setTestRegisters(4)
+			vars := testVars("x y z")
+			x, y, z := vars[0], vars[1], vars[2]
+			block := makeRegBlock()
+			block.addTestCall(nil, EarlyRegUse, []*VariableT{x, y}, LateRegUse)
+			block.addTestCall([]*VariableT{x, y}, EarlyRegUse, []*VariableT{z}, LateRegUse)
+			test.setup(block)
+			block.addTestCall([]*VariableT{x, y, z}, EarlyRegUse, nil, LateRegUse)
+			defer func() {
+				message, _ := recover().(string)
+				if !strings.Contains(message, test.message) {
+					t.Errorf("panicked with %q", message)
+				}
+			}()
+			allocateTestBlocks([]*regBlockT{block})
+		})
+	}
 }

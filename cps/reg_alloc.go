@@ -372,6 +372,7 @@ type regBlockT struct {
 	endIndex   int // program point after the late phase of 'end'
 	callCount  int // number of calls in the block
 	next       []*regBlockT
+	previous   []*regBlockT
 	calls      []*CallNodeT
 
 	seen        bool
@@ -437,7 +438,9 @@ func (block *regBlockT) initialize(start *CallNodeT, end *CallNodeT) {
 }
 
 func (block *regBlockT) addNext(rawNext BasicBlockT) {
-	block.next = append(block.next, rawNext.(*regBlockT))
+	next := rawNext.(*regBlockT)
+	block.next = append(block.next, next)
+	next.previous = append(next.previous, block)
 }
 
 func (block *regBlockT) getEnd() *CallNodeT {
@@ -921,6 +924,67 @@ func (alloc *allocatorT) findClobbers(blocks []*regBlockT) {
 			primop, ok := call.Primop.(ClobbersRegistersT)
 			if ok {
 				alloc.clobbers[block.startIndex+2*i+1] = primop.ClobberedRegisters(call)
+			}
+		}
+	}
+	checkFixedRegisters(blocks, alloc.clobbers)
+}
+
+// Values are moved to and from fixed registers without checking whether
+// those registers hold other values at the time, so there must not be
+// any.  That is true for the calling convention, for which fixed
+// registers are meant: a procedure call clobbers every register that it
+// passes values in, a return ends the procedure, and the parameters are
+// set at its start.  Any use of fixed registers must follow these rules,
+// or it panics here:
+//   - A call that has any fixed inputs has only fixed inputs, other than
+//     those that do not need a register.  Otherwise a non-fixed input could
+//     be in the register that a fixed input is moved to.
+//   - The call clobbers each of its fixed inputs' registers, unless it
+//     ends a block that has no next blocks, as a return does.
+//   - Fixed outputs are late, and the call clobbers their registers, unless
+//     it is the first call of a block that no block goes to, as a
+//     procedure's lambda is.
+//
+// Jumps are not checked, as their inputs are moved by the jump.
+func checkFixedRegisters(blocks []*regBlockT, clobbers map[int][]RegisterT) {
+	for _, block := range blocks {
+		for i, call := range block.calls {
+			if call.Primop.Name() == "jump" {
+				continue
+			}
+			clobbered := clobbers[block.startIndex+2*i+1]
+			inputs := block.inputSpecs[i]
+			hasFixed := slices.ContainsFunc(inputs, func(spec *RegUseSpecT) bool {
+				return spec != nil && spec.Fixed != nil
+			})
+			if hasFixed {
+				for _, spec := range inputs {
+					if spec == nil {
+						continue
+					}
+					if spec.Fixed == nil {
+						panic(fmt.Sprintf("call %s has both fixed and non-fixed inputs", CallString(call)))
+					}
+					if !(call == block.end && len(block.next) == 0) &&
+						!slices.Contains(clobbered, spec.Fixed) {
+						panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed input",
+							CallString(call), spec.Fixed))
+					}
+				}
+			}
+			for _, spec := range block.outputSpecs[i] {
+				if spec == nil || spec.Fixed == nil {
+					continue
+				}
+				if spec.PhaseOffset != LateRegUse {
+					panic(fmt.Sprintf("call %s has an early fixed output in %s",
+						CallString(call), spec.Fixed))
+				}
+				if !(i == 0 && len(block.previous) == 0) && !slices.Contains(clobbered, spec.Fixed) {
+					panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed output",
+						CallString(call), spec.Fixed))
+				}
 			}
 		}
 	}

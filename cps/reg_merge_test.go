@@ -445,6 +445,9 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 				// A procedure call.
 				setTestFixed(block.inputSpecs[block.callCount-1])
 				setTestFixed(block.outputSpecs[block.callCount-1])
+				for _, spec := range block.outputSpecs[block.callCount-1] {
+					spec.PhaseOffset = LateRegUse // fixed outputs are late
+				}
 				block.end.Primop = testCallPrimopT{}
 			}
 			vars.Add(outputs...)
