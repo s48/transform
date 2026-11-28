@@ -58,10 +58,11 @@ func MakeFrontEnd(builtinPackages []string, buildTags []string) *FrontEndT {
 		Funcs:           map[*VariableT]*ast.FuncDecl{},
 		Values:          map[*VariableT]ast.Expr{},
 		TypesInfo: &types.Info{
-			Types:     map[ast.Expr]types.TypeAndValue{},
-			Defs:      map[*ast.Ident]types.Object{},
-			Uses:      map[*ast.Ident]types.Object{},
-			Instances: map[*ast.Ident]types.Instance{}}}
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Instances:  map[*ast.Ident]types.Instance{}}}
 }
 
 // This is our representation of a package, which contains both go/build

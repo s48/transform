@@ -842,12 +842,12 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				if vart != nil && IsCellVariable(vart) {
 					return []NodeT{MakeReferenceNode(vart)}
 				}
-			case *ast.IndexExpr, *ast.StarExpr:
+			case *ast.IndexExpr, *ast.StarExpr, *ast.SelectorExpr:
 				lhs := cpsLhs(operand, false, env, calls).(*PointerLhsT)
 				return []NodeT{MakeReferenceNode(lhs.pointer)}
 			}
-			// Others, such as &T{...}, package variables, and fields,
-			// are not handled yet.
+			// Others, such as &T{...} and package variables, are not
+			// handled yet.
 			panic(fmt.Sprintf("taking the address of %T is not supported at %s",
 				operand, source(x.OpPos)))
 		default:
@@ -915,8 +915,11 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		if typeAndValue.IsValue() && typeAndValue.Value != nil {
 			return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
 		}
-		// method call
 		selection := env.typeInfo.Selections[x]
+		if selection != nil && selection.Kind() == types.FieldVal {
+			return []NodeT{cpsFieldLhs(x, env, calls).read(calls)}
+		}
+		// method value
 		if selection != nil {
 			panic(fmt.Sprintf("have selection %s\n", selection))
 		}
@@ -1121,10 +1124,10 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 	case *ast.Ident:
 		return cpsIdent(x, true, env, calls), nil
 	case *ast.SelectorExpr:
-		// method call
 		selection := env.typeInfo.Selections[x]
-		if selection != nil {
-			panic(fmt.Sprintf("have selection %s\n", selection))
+		if selection != nil && selection.Kind() == types.FieldVal {
+			// calling a function stored in a field
+			return cpsExpr(expr, env, calls)[0], nil
 		}
 		switch base := x.X.(type) {
 		case *ast.Ident:
@@ -1182,8 +1185,8 @@ type LhsT interface {
 	valueType() types.Type
 }
 
-// I know of three three kinds of LHS expressions: identifiers, index
-// expressions (x[y]) and star expressions (*x).  For identifiers if
+// I know of four kinds of LHS expressions: identifiers, index
+// expressions (x[y]), star expressions (*x), and field selectors (x.f).  For identifiers if
 // newOkay is true this is a definition and a new variable can be created
 // (I suspect this is a must).  Index expressions can be for arrays,
 // slices, strings, and maps.  So far we only handle slices and arrays.
@@ -1241,6 +1244,8 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		calls.BuildVarCall(indexPrimop, pointerVar, values[0], values[1])
 		calls.SetLastSource(x.Lbrack)
 		return &PointerLhsT{readPrimop, "pointerSet", pointerVar, x.Lbrack, false}
+	case *ast.SelectorExpr:
+		return cpsFieldLhs(x, env, calls)
 	case *ast.StarExpr:
 		pointer := cpsExpr(x.X, env, calls)[0]
 		pointerType := env.typeInfo.Types[x.X].Type
@@ -1259,6 +1264,47 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		panic(fmt.Sprintf("unrecognized LHS %T %+v", astNode, astNode))
 	}
 	return nil
+}
+
+// x.f, where 'x' is a struct or a pointer to one.  The selection's
+// index path goes through any embedded fields, and a pointer, either
+// 'x' or an embedded pointer field, is followed automatically.  Each
+// step is fieldPointer(struct, i), giving the field's address, which
+// for an aggregate field is its value.
+func cpsFieldLhs(x *ast.SelectorExpr, env *envT, calls *CallsT) LhsT {
+	selection := env.typeInfo.Selections[x]
+	if selection == nil || selection.Kind() != types.FieldVal {
+		panic(fmt.Sprintf("unsupported selector expression at %s", source(x.Pos())))
+	}
+	value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+	typ := env.typeInfo.Types[x.X].Type
+	path := selection.Index()
+	for i, fieldIndex := range path {
+		pointer, isPointer := typ.Underlying().(*types.Pointer)
+		if isPointer {
+			typ = pointer.Elem()
+			structVar := calls.BuildCall("pointerToAggregate", "v", typ, value)
+			calls.SetLastSource(x.Sel.Pos())
+			value = MakeReferenceNode(structVar)
+		}
+		fieldType := typ.Underlying().(*types.Struct).Field(fieldIndex).Type()
+		index := MakeLiteral(big.NewInt(int64(fieldIndex)), types.Typ[types.Int])
+		readPrimop := "pointerRef"
+		pointerType := types.Type(types.NewPointer(fieldType))
+		if isAggregateType(fieldType) {
+			readPrimop = ""
+			pointerType = fieldType
+		}
+		pointerVar := MakeVariable("v", pointerType)
+		calls.BuildVarCall("fieldPointer", pointerVar, value, index)
+		calls.SetLastSource(x.Sel.Pos())
+		lhs := &PointerLhsT{readPrimop, "pointerSet", pointerVar, x.Sel.Pos(), false}
+		if i == len(path)-1 {
+			return lhs
+		}
+		value, typ = lhs.read(calls), fieldType
+	}
+	panic("empty selection path")
 }
 
 func assignCells(lhss []ast.Expr, values []NodeT, newOkay bool, env *envT, calls *CallsT) {
