@@ -32,6 +32,16 @@ type InputKeptT interface {
 	InputKept(call *CallNodeT, i int) bool
 }
 
+// Implemented by primops that make pointers into aggregates, such as to an
+// array's element.  PointerIntoInput returns true if 'call's first output
+// is a pointer into its i'th input, and it does not otherwise keep the
+// input.  Any other outputs must not refer to the input.
+// The pointer is then treated as part of the aggregate: its uses must also
+// come before the copy and not keep it.
+type PointerIntoInputT interface {
+	PointerIntoInput(call *CallNodeT, i int) bool
+}
+
 func RemoveFreshCopies(top *CallNodeT) {
 	copies := []*CallNodeT{}
 	var find func(call *CallNodeT)
@@ -78,19 +88,29 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 
 	isFresh := true
 
-	// Check that the srcVar references don't keep it.  Otherwise keep
-	// track of how many references to it a call has.
-	for _, ref := range srcVar.Refs {
-		parent := ref.parent
-		if parent == copyCall {
-			continue
-		}
-		primop, ok := parent.Primop.(InputKeptT)
-		if !ok || primop.InputKept(parent, ref.index) {
-			// lose, source may be stored somewhere
-			isFresh = false
-			break
-		} else {
+	// Check that the references to srcVar, and to pointers into it, don't
+	// keep it.  Otherwise keep track of how many such references a call
+	// has.
+	srcVars := []*VariableT{srcVar} // srcVar and the pointers into it
+	srcRefCount := 0
+	for i := 0; i < len(srcVars) && isFresh; i++ {
+		for _, ref := range srcVars[i].Refs {
+			srcRefCount += 1
+			parent := ref.parent
+			if parent == copyCall {
+				continue
+			}
+			pointerInto, ok := parent.Primop.(PointerIntoInputT)
+			if ok && pointerInto.PointerIntoInput(parent, ref.index) {
+				Push(&srcVars, parent.Outputs[0])
+			} else {
+				primop, ok := parent.Primop.(InputKeptT)
+				if !ok || primop.InputKept(parent, ref.index) {
+					// lose, source may be stored somewhere
+					isFresh = false
+					break
+				}
+			}
 			parent.flag += 1
 		}
 	}
@@ -113,13 +133,15 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 				srcRefsFound += call.flag
 			}
 		}
-		if srcRefsFound < len(srcVar.Refs) {
+		if srcRefsFound < srcRefCount {
 			// Source is referenced after the copy call.
 			isFresh = false
 		}
 	}
-	for _, ref := range srcVar.Refs {
-		ref.parent.flag = 0
+	for _, vart := range srcVars {
+		for _, ref := range vart.Refs {
+			ref.parent.flag = 0
+		}
 	}
 	return isFresh
 }
