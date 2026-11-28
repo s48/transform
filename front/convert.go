@@ -846,7 +846,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				lhs := cpsLhs(operand, false, env, calls).(*PointerLhsT)
 				return []NodeT{MakeReferenceNode(lhs.pointer)}
 			}
-			op = "addressOf" // disambiguate from binary '&'
+			// Others, such as &T{...}, package variables, and fields,
+			// are not handled yet.
+			panic(fmt.Sprintf("taking the address of %T is not supported at %s",
+				operand, source(x.OpPos)))
 		default:
 			panic(fmt.Sprintf("unrecognized unary operator '%s' at %s", op, source(x.Pos())))
 		}
