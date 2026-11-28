@@ -350,6 +350,10 @@ func SimplifyTopLevel(lambda *CallNodeT) {
 	RemoveUnusedInputs(lambda)
 	CheckNode(lambda)
 
+	// Removing copies of newly made aggregates.
+	RemoveFreshCopies(lambda)
+	CheckNode(lambda)
+
 	/*
 		blocks := FindBasicBlocks[*BlockT](lambda, MakeBlock)
 		for _, block := range blocks {

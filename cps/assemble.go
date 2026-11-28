@@ -182,8 +182,14 @@ func (block *CodeBlockT[T]) labelBlock() *CodeBlockT[T] {
 	return block
 }
 
+// The block that is reached by falling through from this one, skipping
+// empty blocks that only jump.  Nil if this is an empty jump block at
+// the end, which has nothing to fall through to.
 func (block *CodeBlockT[T]) fallThroughBlock() *CodeBlockT[T] {
 	if block.size == 0 && block.hasJump {
+		if block.fallThrough == nil {
+			return nil
+		}
 		return block.fallThrough.fallThroughBlock()
 	}
 	return block
