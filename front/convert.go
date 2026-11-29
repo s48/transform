@@ -161,7 +161,6 @@ func CpsFunc(
 	env.returnVars.Pop()
 	env.currentBlock.Pop()
 	calls.AddFirst(lambda)
-	CheckNode(lambda)
 	return lambda
 }
 

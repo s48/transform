@@ -324,6 +324,9 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			name = recvType.(*types.Named).Obj().Name() + "." + name
 		}
 		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
+		// Only top-level procedures can be checked, as nested ones may
+		// have free variables.
+		CheckNode(val)
 		if debug {
 			fmt.Printf("%s CPS ================", vart)
 			PpCps(val)
