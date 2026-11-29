@@ -1178,8 +1178,8 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 
 // T(x), converting x to type T.  Conversions between integer types use
 // the primop named for the target's underlying type, such as "int8", so
-// a named type is converted like its underlying type, and the result has
-// the named type.  string(b) and []byte(s), for a []byte b and a string
+// a named type, or an alias such as byte, is converted like its
+// underlying type, and the result has the target type.  string(b) and []byte(s), for a []byte b and a string
 // s, copy the bytes, with bytesToString and stringToBytes.  Converting a
 // string to another string type changes only its type.  Other
 // conversions are not supported.
@@ -1207,7 +1207,10 @@ func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 		unsupported()
 	}
 	value := cpsArguments(callExpr.Args, env, calls)[0]
-	return makeExprCall(basic.Name(), callExpr.Lparen, callExpr, env, calls, value)
+	// byte and rune are aliases for uint8 and int32, and go/types gives
+	// their types their own names.
+	primop := types.Typ[basic.Kind()].Name()
+	return makeExprCall(primop, callExpr.Lparen, callExpr, env, calls, value)
 }
 
 func isStringType(typ types.Type) bool {
