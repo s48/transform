@@ -94,7 +94,7 @@ func ConvertClosures(top *CallNodeT, closureTypes ClosureTypesT) []*CallNodeT {
 	}
 	for _, proc := range procs {
 		if isValue[proc] && !slices.Contains(closures, proc) {
-			conv.makeCodeClosures(proc)
+			conv.makeCodeClosures(proc, procVariable(proc))
 		}
 	}
 	for _, proc := range closures {
@@ -295,17 +295,72 @@ func isProcVariable(vart *VariableT) bool {
 	return IsProcLambdaNode(binder.Inputs[slices.Index(binder.Outputs, vart)])
 }
 
-// 'proc', which has no free variables, is used as a value.  It gets a
-// closure parameter, which known calls pass as zero, and each use as a
-// value gets a new closure that holds only the code pointer.
-func (conv *closureConverterT) makeCodeClosures(proc *CallNodeT) {
-	procVar := procVariable(proc)
-	addClosureParam(proc, conv.types.ProcType())
-	structType := conv.types.StructType([]types.Type{conv.types.CodeType()})
-	for _, ref := range slices.Clone(procVar.Refs) {
-		call := ref.Parent()
+// Converts 'proc', a package procedure bound to 'procVar', to the
+// calling convention for package procedures.  Each one except a method
+// takes a closure after its continuation, whether or not it is used as a
+// value, as uses in other packages are not known, so that all calls to
+// it line up.  Known calls pass zero.  A method has no closure, as its
+// receiver is where the closure would be.
+//
+// Only 'proc' is changed, so that each package procedure can be
+// compiled separately: it gets its closure parameter, its calls to
+// package procedures pass zero, and each of its uses of one as a value
+// gets a new closure that holds only the code pointer.  Package
+// procedures have no free variables and are not bound by 'let' or
+// 'letrec', so ConvertClosures does not see them.
+func ConvertPackageProc(proc *CallNodeT, procVar *VariableT, closureTypes ClosureTypesT) {
+	conv := &closureConverterT{
+		types:  closureTypes,
+		values: map[*VariableT]*VariableT{},
+		moved:  map[*ReferenceNodeT]*ReferenceNodeT{},
+	}
+	if !procVar.HasFlag("method") {
+		addClosureParam(proc, closureTypes.ProcType())
+	}
+	refs := []*ReferenceNodeT{}
+	findPackageProcRefs(proc, &refs)
+	for _, ref := range refs {
 		if isCallRef(ref) {
-			InsertInput(call, 1, MakeLiteral(big.NewInt(0), conv.types.IntType()))
+			InsertInput(ref.Parent(), 1, MakeLiteral(big.NewInt(0), conv.types.IntType()))
+		} else if isValueRef(ref) {
+			conv.makeCodeClosure(ref)
+		}
+	}
+}
+
+// Adds the references in 'call' and the calls after it to package
+// procedures other than methods, which have no closures.
+func findPackageProcRefs(call *CallNodeT, refs *[]*ReferenceNodeT) {
+	for _, input := range call.Inputs {
+		switch input := input.(type) {
+		case *ReferenceNodeT:
+			vart := input.Variable
+			if isPackageProc(vart) && !vart.HasFlag("method") {
+				Push(refs, input)
+			}
+		case *CallNodeT:
+			findPackageProcRefs(input, refs)
+		}
+	}
+	for _, next := range call.Next {
+		findPackageProcRefs(next, refs)
+	}
+}
+
+// Whether 'vart' is a package procedure, rather than a package variable
+// or a primop.
+func isPackageProc(vart *VariableT) bool {
+	return vart.HasFlag("package") && !vart.HasFlag("var") && vart.Flags["primop"] == nil
+}
+
+// 'proc', which has no free variables and is bound to 'procVar', is used
+// as a value.  It gets a closure parameter, which known calls pass as
+// zero, and each use as a value gets a code closure.
+func (conv *closureConverterT) makeCodeClosures(proc *CallNodeT, procVar *VariableT) {
+	addClosureParam(proc, conv.types.ProcType())
+	for _, ref := range slices.Clone(procVar.Refs) {
+		if isCallRef(ref) {
+			InsertInput(ref.Parent(), 1, MakeLiteral(big.NewInt(0), conv.types.IntType()))
 			continue
 		}
 		if !isValueRef(ref) {
@@ -314,11 +369,21 @@ func (conv *closureConverterT) makeCodeClosures(proc *CallNodeT) {
 			panic(fmt.Sprintf("procedure %s_%d is used both as a value and in a method value",
 				proc.Name, proc.Id))
 		}
-		closure := MakeVariable(procVar.Name+"Closure", structType)
-		InsertCallParent(call, MakeCall(LookupPrimop("new"), []*VariableT{closure}))
-		conv.setCode(call, closure, procVar)
-		ReplaceInput(ref, MakeReferenceNode(conv.closureValue(call, closure, procVar.Name)))
+		conv.makeCodeClosure(ref)
 	}
+}
+
+// 'ref', a use of a procedure with no free variables as a value, is
+// replaced by a new closure that holds only the procedure's code
+// pointer.
+func (conv *closureConverterT) makeCodeClosure(ref *ReferenceNodeT) {
+	procVar := ref.Variable
+	call := ref.Parent()
+	structType := conv.types.StructType([]types.Type{conv.types.CodeType()})
+	closure := MakeVariable(procVar.Name+"Closure", structType)
+	InsertCallParent(call, MakeCall(LookupPrimop("new"), []*VariableT{closure}))
+	conv.setCode(call, closure, procVar)
+	ReplaceInput(ref, MakeReferenceNode(conv.closureValue(call, closure, procVar.Name)))
 }
 
 // Makes 'proc' a closure.  A closure used as a value has the code

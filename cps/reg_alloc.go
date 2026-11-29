@@ -511,7 +511,7 @@ func AllocateRegisters(
 	procs []*CallNodeT,
 	classes ...*RegisterClassT,
 ) *RegAllocationT {
-	makeVarsForLiterals()
+	makeVarsForLiterals(procs)
 	result := &RegAllocationT{
 		Moves:  RegMoveMapT{},
 		Frames: map[*CallNodeT]*RegFrameT{},

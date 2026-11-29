@@ -13,12 +13,33 @@ import (
 // Add explicit calls to assign literals to variables for those
 // primops that need their inputs in registers.
 
-func makeVarsForLiterals() {
-	lambdas := Lambdas.Members()
+// For the lambdas of 'procs': the procedures and the jump lambdas in
+// them.  A procedure inside one of them is one of 'procs' itself.
+func makeVarsForLiterals(procs []*CallNodeT) {
+	lambdas := []*CallNodeT{}
+	for _, proc := range procs {
+		Push(&lambdas, proc)
+		findJumpLambdas(proc, &lambdas)
+	}
 	// Sort to get deterministic behavior.
 	slices.SortFunc(lambdas, func(x, y *CallNodeT) int { return x.Id - y.Id })
 	for _, lambda := range lambdas {
 		varsForLiterals(lambda, map[string]*VariableT{})
+	}
+}
+
+// Adds the jump lambdas in 'call' and the calls after it, other than
+// those in procedures.
+func findJumpLambdas(call *CallNodeT, lambdas *[]*CallNodeT) {
+	for _, input := range call.Inputs {
+		if IsJumpLambdaNode(input) {
+			lambda := input.(*CallNodeT)
+			Push(lambdas, lambda)
+			findJumpLambdas(lambda, lambdas)
+		}
+	}
+	for _, next := range call.Next {
+		findJumpLambdas(next, lambdas)
 	}
 }
 
