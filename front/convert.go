@@ -8,9 +8,11 @@ package front
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"math/big"
+	"slices"
 
 	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
@@ -812,8 +814,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				x.Kind, x.Value, source(x.Pos())))
 		}
 	case *ast.CompositeLit:
-		inputs := cpsArguments(x.Elts, env, calls)
-		return makeExprCall("makeLiteral", x.Lbrace, x, env, calls, inputs...)
+		return cpsCompositeLit(x, env, calls)
 	case *ast.UnaryExpr:
 		op := x.Op.String()
 		switch op {
@@ -941,6 +942,74 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		panic(fmt.Sprintf("unrecognized expression %T %s", astNode, source(astNode.Pos())))
 	}
 	return nil
+}
+
+// makeLiteral(k, i1, ..., ik, x, ...) where each value 'x' follows the
+// path of literal indexes to the element or field it goes in: i1 in the
+// literal, i2 in that, and so on.  A key is a field name for a struct
+// and a constant index for an array or slice.  An element without a
+// key goes in the position after the previous one, or in the first one.
+// Elements and fields not given are zero.
+//
+// A nested literal of an array or struct, which is stored in place, is
+// made in place: its elements are values of the outer literal, with
+// longer paths.  Other nested literals, such as slices, are made
+// separately.
+func cpsCompositeLit(x *ast.CompositeLit, env *envT, calls *CallsT) []NodeT {
+	inputs := []NodeT{}
+	cpsLiteralElements(x, []int64{}, &inputs, env, calls)
+	return makeExprCall("makeLiteral", x.Lbrace, x, env, calls, inputs...)
+}
+
+// Adds the inputs for the elements of 'x', which is at 'path' in the
+// literal being made.
+func cpsLiteralElements(x *ast.CompositeLit, path []int64, inputs *[]NodeT, env *envT, calls *CallsT) {
+	intType := types.Typ[types.Int]
+	structType, isStruct := env.typeInfo.Types[x].Type.Underlying().(*types.Struct)
+	index := int64(0)
+	for _, elt := range x.Elts {
+		keyValue, isKeyed := elt.(*ast.KeyValueExpr)
+		if isKeyed {
+			elt = keyValue.Value
+			if isStruct {
+				index = structFieldIndex(structType, keyValue.Key.(*ast.Ident).Name)
+			} else {
+				key := env.typeInfo.Types[keyValue.Key].Value
+				index, _ = constant.Int64Val(constant.ToInt(key))
+			}
+		}
+		eltPath := append(slices.Clone(path), index)
+		nested, isNested := ast.Unparen(elt).(*ast.CompositeLit)
+		if isNested && isStoredInPlace(env.typeInfo.Types[nested].Type) {
+			cpsLiteralElements(nested, eltPath, inputs, env, calls)
+		} else {
+			Push(inputs, NodeT(MakeLiteral(big.NewInt(int64(len(eltPath))), intType)))
+			for _, i := range eltPath {
+				Push(inputs, NodeT(MakeLiteral(big.NewInt(i), intType)))
+			}
+			Push(inputs, cpsArguments([]ast.Expr{elt}, env, calls)[0])
+		}
+		index += 1
+	}
+}
+
+// Arrays and structs are stored in place.  A slice's elements are in a
+// separate array.
+func isStoredInPlace(typ types.Type) bool {
+	switch typ.Underlying().(type) {
+	case *types.Array, *types.Struct:
+		return true
+	}
+	return false
+}
+
+func structFieldIndex(structType *types.Struct, name string) int64 {
+	for i := range structType.NumFields() {
+		if structType.Field(i).Name() == name {
+			return int64(i)
+		}
+	}
+	panic(fmt.Sprintf("struct %s has no field %s", structType, name))
 }
 
 func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {

@@ -308,10 +308,20 @@ func (primop *MakeLiteralPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(ca
 func (primop *MakeLiteralPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return registerUsage(call)
 }
+
+// makeLiteral(k, i1, ..., ik, x, ...) puts each 'x' at the path of
+// indexes before it.  Values here are flat, so every path has one index.
 func (primop *MakeLiteralPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	value := make([]int, len(call.Inputs))
-	for i, input := range call.Inputs {
-		value[i] = nodeIntValue(input, env)
+	value := []int{}
+	for i := 0; i < len(call.Inputs); i += 3 {
+		if nodeIntValue(call.Inputs[i], env) != 1 {
+			panic("makeLiteral of a nested literal is not supported here")
+		}
+		index := nodeIntValue(call.Inputs[i+1], env)
+		for len(value) <= index {
+			value = append(value, 0)
+		}
+		value[index] = nodeIntValue(call.Inputs[i+2], env)
 	}
 	env.Set(call.Outputs[0], value)
 	return call.Next[0], env
