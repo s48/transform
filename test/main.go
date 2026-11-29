@@ -45,7 +45,7 @@ func main() {
 
 	for _, testVar := range testVars {
 		cps.Lambdas = util.NewSet[*cps.CallNodeT]()
-		funcVars, funcVals := frontEnd.ConvertFuncs(testVar, false)
+		funcVars, funcVals := frontEnd.ConvertFuncs([]*cps.VariableT{testVar}, false)
 		if len(funcVars) != 1 {
 			panic(fmt.Sprintf("test function '%s' calls other functions, which is not supported",
 				testVar.Name))

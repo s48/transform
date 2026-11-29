@@ -41,7 +41,10 @@ type FrontEndT struct {
 
 	Bindings BindingsT
 	Funcs    map[*VariableT]*ast.FuncDecl
-	Values   map[*VariableT]ast.Expr
+	// Package variables' initializers, or nil for none or a shared one.
+	Values map[*VariableT]ast.Expr
+	// The identifiers that declare package variables, for (init).
+	varIdents map[types.Object]*ast.Ident
 }
 
 func MakeFrontEnd(builtinPackages []string, buildTags []string) *FrontEndT {
@@ -57,6 +60,7 @@ func MakeFrontEnd(builtinPackages []string, buildTags []string) *FrontEndT {
 		Bindings:        BindingsT{},
 		Funcs:           map[*VariableT]*ast.FuncDecl{},
 		Values:          map[*VariableT]ast.Expr{},
+		varIdents:       map[types.Object]*ast.Ident{},
 		TypesInfo: &types.Info{
 			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
@@ -74,6 +78,10 @@ type PackageT struct {
 	AstFiles     []*ast.File
 	TypesPackage *types.Package
 	TypesChecker *types.Checker // in case someone wants to add more code
+	// The package variables' initializers in the order they are done.
+	// go/types puts them in Info.InitOrder, which each package's check
+	// starts again.
+	InitOrder []*types.Initializer
 }
 
 // Load a package for compilation, along with whatever it imports.
@@ -234,6 +242,7 @@ func (frontEnd *FrontEndT) typeCheckPackage(pkg *PackageT, conf *types.Config) {
 		panic(err)
 	}
 	pkg.TypesPackage = typesPackage
+	pkg.InitOrder = slices.Clone(frontEnd.TypesInfo.InitOrder)
 	// So any added code can be type checked.
 	pkg.TypesChecker =
 		types.NewChecker(conf, frontEnd.FileSet, typesPackage, frontEnd.TypesInfo)
@@ -275,10 +284,13 @@ func (frontEnd *FrontEndT) processVarDecl(decl *ast.GenDecl) {
 		spec := rawSpec.(*ast.ValueSpec)
 		for i, name := range spec.Names {
 			vart := frontEnd.bindPackageIdent(name)
-			if spec.Values == nil {
-				frontEnd.Values[vart] = nil
-			} else {
+			vart.Flags["packageVar"] = true
+			frontEnd.varIdents[frontEnd.TypesInfo.ObjectOf(name)] = name
+			// Several variables can share one initializer, a call.
+			if len(spec.Values) == len(spec.Names) {
 				frontEnd.Values[vart] = spec.Values[i]
+			} else {
+				frontEnd.Values[vart] = nil
 			}
 		}
 	}
@@ -297,8 +309,10 @@ func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {
 
 // ----------------------------------------------------------------
 
+// Converts the procedures in 'roots' and those they refer to, in that
+// order.
 func (frontEnd *FrontEndT) ConvertFuncs(
-	entryVar *VariableT,
+	roots []*VariableT,
 	debug bool,
 ) ([]*VariableT, []*CallNodeT) {
 	env := MakeEnv(frontEnd.TypesInfo, frontEnd.Bindings)
@@ -337,7 +351,9 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 		Push(&vars, vart)
 		Push(&vals, val)
 	}
-	convertFunc(entryVar)
+	for _, root := range roots {
+		convertFunc(root)
+	}
 	// Keep adding functions as they are referenced, and the procedures
 	// the front end makes for them.
 	for 0 < len(env.newPackageVars)+len(env.newMadeProcs) {

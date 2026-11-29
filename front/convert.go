@@ -867,12 +867,15 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				if vart != nil && IsCellVariable(vart) {
 					return []NodeT{MakeReferenceNode(vart)}
 				}
+				if vart != nil && vart.HasFlag("packageVar") {
+					lhs := packageVarLhs(vart, x.OpPos, calls)
+					return []NodeT{MakeReferenceNode(lhs.pointer)}
+				}
 			case *ast.IndexExpr, *ast.StarExpr, *ast.SelectorExpr:
 				lhs := cpsLhs(operand, false, env, calls).(*PointerLhsT)
 				return []NodeT{MakeReferenceNode(lhs.pointer)}
 			}
-			// Others, such as &T{...} and package variables, are not
-			// handled yet.
+			// Others, such as &T{...}, are not handled yet.
 			panic(fmt.Sprintf("taking the address of %T is not supported at %s",
 				operand, source(x.OpPos)))
 		default:
@@ -1075,13 +1078,11 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 		vart.Flags["primop"] = primop
 	}
 	env.notePackageRef(vart)
-	if vart.HasFlag("package") {
-		// 'var' variables get "packageRef".  A 'func' is referred to
-		// directly, whether or not it is being called, as the back end
-		// binds the package's procedures locally.
-		if vart.HasFlag("var") {
-			vart = calls.BuildCall("packageRef", vart.Name, vart.Type, vart)
-		}
+	if vart.HasFlag("packageVar") {
+		return packageVarLhs(vart, ident.Pos(), calls).read(calls)
+	} else if vart.HasFlag("package") {
+		// A 'func' is referred to directly, whether or not it is being
+		// called.
 	} else if IsCellVariable(vart) {
 		vart = calls.BuildCall("cellRef", vart.Name, CellContentsType(vart), vart)
 	}
@@ -1471,8 +1472,8 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		}
 		if IsCellVariable(vart) {
 			return &PointerLhsT{"cellRef", "cellSet", vart, x.NamePos, isNew}
-		} else if vart.HasFlag("package") {
-			return &PointerLhsT{"packageRef", "packageSet", vart, x.NamePos, isNew}
+		} else if vart.HasFlag("packageVar") {
+			return packageVarLhs(vart, x.NamePos, calls)
 		} else if isAggregateType(vart.Type) {
 			// The variable is the aggregate's value; see bindLocalVar.
 			return &PointerLhsT{"", "", vart, x.NamePos, isNew}
@@ -1661,10 +1662,9 @@ func freshAggregateCopy(value NodeT, typ types.Type, calls *CallsT) NodeT {
 }
 
 // 'pointer' is a pointer to the value, except for an aggregate part or
-// variable, where it is the value itself.  Package variables do not
-// yet have pointer types.
+// variable, where it is the value itself.
 func (lhs *PointerLhsT) valueType() types.Type {
-	if lhs.readPrimop == "" || lhs.readPrimop == "packageRef" {
+	if lhs.readPrimop == "" {
 		return lhs.pointer.Type
 	} else {
 		return lhs.pointer.Type.(*types.Pointer).Elem()

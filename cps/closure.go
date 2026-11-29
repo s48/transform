@@ -350,7 +350,7 @@ func findPackageProcRefs(call *CallNodeT, refs *[]*ReferenceNodeT) {
 // Whether 'vart' is a package procedure, rather than a package variable
 // or a primop.
 func isPackageProc(vart *VariableT) bool {
-	return vart.HasFlag("package") && !vart.HasFlag("var") && vart.Flags["primop"] == nil
+	return vart.HasFlag("package") && !vart.HasFlag("packageVar") && vart.Flags["primop"] == nil
 }
 
 // 'proc', which has no free variables and is bound to 'procVar', is used
