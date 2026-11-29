@@ -94,6 +94,7 @@ func DefinePrimops() {
 	addPrimop(&LetrecPrimopT{})
 	addPrimop(&JumpPrimopT{})
 	addPrimop(&ProcCallPrimopT{})
+	addPrimop(&MethodValuePrimopT{})
 	addPrimop(&ReturnPrimopT{})
 	addPrimop(&LoadRegPrimopT{})
 	addPrimop(&MakeLiteralPrimopT{})

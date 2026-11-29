@@ -153,8 +153,12 @@ func SimplifyJump(call *CallNodeT) {
 	}
 }
 
+// A call to a lambda, as in 'func(...){...}(...)', inlines it.  The
+// lambda is simplified first, as InlineProcedure marks it as changed,
+// which requires that it was simplified.
 func SimplifyProcCall(call *CallNodeT) {
 	if IsCallNode(call.Inputs[0]) {
+		simplifyInputs(call)
 		InlineProcedure(call, call.Inputs[0].(*CallNodeT))
 	} else {
 		DefaultSimplify(call)

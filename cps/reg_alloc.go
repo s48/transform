@@ -504,10 +504,11 @@ type allocatorT struct {
 	searchQueue *util.PriorityQueueT[*searchT]
 }
 
-// Returns the moves, loads and stores needed at each call.
+// Returns the moves, loads and stores needed at each call in 'procs',
+// the procedures in the code, which are allocated separately.
 
 func AllocateRegisters(
-	top *CallNodeT,
+	procs []*CallNodeT,
 	classes ...*RegisterClassT,
 ) *RegAllocationT {
 	makeVarsForLiterals()
@@ -515,36 +516,13 @@ func AllocateRegisters(
 		Moves:  RegMoveMapT{},
 		Frames: map[*CallNodeT]*RegFrameT{},
 	}
-	for _, proc := range FindProcs(top) {
+	for _, proc := range procs {
 		allocator := &allocatorT{allVars: util.NewSet[*VariableT]()}
 		moves, regFrame := allocator.allocate(proc, classes)
 		maps.Copy(result.Moves, moves)
 		result.Frames[proc] = regFrame
 	}
 	return result
-}
-
-// Returns 'top' and all of the procedures within it, sorted by Id.  These
-// do not include any inside the procedures' JumpLambdas.
-func FindProcs(top *CallNodeT) []*CallNodeT {
-	procs := []*CallNodeT{}
-	var find func(call *CallNodeT)
-	find = func(call *CallNodeT) {
-		if call.CallType == ProcLambda {
-			Push(&procs, call)
-		}
-		for _, input := range call.Inputs {
-			if IsCallNode(input) {
-				find(input.(*CallNodeT))
-			}
-		}
-		for _, next := range call.Next {
-			find(next)
-		}
-	}
-	find(top)
-	slices.SortFunc(procs, func(x, y *CallNodeT) int { return x.Id - y.Id })
-	return procs
 }
 
 // Each procedure is allocated separately.

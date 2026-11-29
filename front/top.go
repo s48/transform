@@ -322,6 +322,8 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 				recvType = pointer.Elem()
 			}
 			name = recvType.(*types.Named).Obj().Name() + "." + name
+			// The back end gives methods an entry point for method values.
+			vart.Flags["method"] = true
 		}
 		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
 		// Only top-level procedures can be checked, as nested ones may
@@ -335,12 +337,24 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 		Push(&vals, val)
 	}
 	convertFunc(entryVar)
-	// Keep adding functions as they are referenced.
-	for 0 < len(env.newPackageVars) {
+	// Keep adding functions as they are referenced, and the procedures
+	// the front end makes for them.
+	for 0 < len(env.newPackageVars)+len(env.newMadeProcs) {
 		new := env.newPackageVars
 		env.newPackageVars = nil
 		for _, vart := range new {
 			convertFunc(vart)
+		}
+		madeProcs := env.newMadeProcs
+		env.newMadeProcs = nil
+		for _, made := range madeProcs {
+			CheckNode(made.proc)
+			if debug {
+				fmt.Printf("%s CPS ================", made.vart)
+				PpCps(made.proc)
+			}
+			Push(&vars, made.vart)
+			Push(&vals, made.proc)
 		}
 	}
 	return vars, vals

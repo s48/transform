@@ -29,6 +29,10 @@ type envT struct {
 	packageBindings BindingsT
 	// collect package variables as they are referenced
 	newPackageVars []*VariableT
+	// Procedures made by the front end, such as the forwarders for method
+	// expressions, by name, and those not yet added to the package.
+	madeProcs    map[string]*VariableT
+	newMadeProcs []madeProcT
 	// types.Obj -> lexically-bound variable
 	bindings BindingsT
 	// For adding 'makeCell' calls at the beginning.
@@ -77,6 +81,7 @@ func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT) *envT {
 		typeInfo:         typeInfo,
 		packageBindings:  pkgBindings,
 		newPackageVars:   nil,
+		madeProcs:        map[string]*VariableT{},
 		bindings:         BindingsT{},
 		continueBindings: BindingsT{},
 		breakBindings:    BindingsT{}}
@@ -936,9 +941,11 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		if selection != nil && selection.Kind() == types.FieldVal {
 			return []NodeT{cpsFieldLhs(x, env, calls).read(calls)}
 		}
-		// method value
-		if selection != nil {
-			panic(fmt.Sprintf("have selection %s\n", selection))
+		if selection != nil && selection.Kind() == types.MethodVal {
+			return []NodeT{cpsMethodValue(x, selection, env, calls)}
+		}
+		if selection != nil && selection.Kind() == types.MethodExpr {
+			return []NodeT{cpsMethodExpr(x, selection, false, env)}
 		}
 		panic(fmt.Sprintf("unhandled selector expression %s", source(x.Pos())))
 	case *ast.StarExpr:
@@ -1059,9 +1066,10 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 	}
 	env.notePackageRef(vart)
 	if vart.HasFlag("package") {
-		// 'var' variables always get "packageRef", 'func' ones do
-		// if not being called.
-		if vart.HasFlag("var") || !isCalled {
+		// 'var' variables get "packageRef".  A 'func' is referred to
+		// directly, whether or not it is being called, as the back end
+		// binds the package's procedures locally.
+		if vart.HasFlag("var") {
 			vart = calls.BuildCall("packageRef", vart.Name, vart.Type, vart)
 		}
 	} else if IsCellVariable(vart) {
@@ -1136,8 +1144,11 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 		resultVars[i] = MakeVariable("v", typ)
 		results[i] = MakeReferenceNode(resultVars[i])
 	}
-	funVar := fun.(*ReferenceNodeT).Variable
-	primop := funVar.Flags["primop"]
+	var primop any
+	funRef, isRef := fun.(*ReferenceNodeT)
+	if isRef {
+		primop = funRef.Variable.Flags["primop"]
+	}
 	if primop == nil {
 		args = append([]NodeT{fun}, args...)
 		primop = LookupPrimop("procCall")
@@ -1223,8 +1234,9 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 				return cpsExpr(expr, env, calls)[0], nil
 			case types.MethodVal:
 				return cpsMethodCall(x, selection, env, calls)
-			default:
-				panic(fmt.Sprintf("method expressions are not supported at %s", source(x.Pos())))
+			case types.MethodExpr:
+				// T.m(x, ...)
+				return cpsMethodExpr(x, selection, true, env), nil
 			}
 		}
 		// non-const import from another package
@@ -1235,10 +1247,7 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 
 // x.m(...), where 'm' is a method of x's type, or of the type of a field
 // embedded in it.  The method is a procedure whose first argument is
-// the receiver, which is returned along with the procedure.  The
-// receiver is reached through the embedded fields on the selection's
-// path, and then has its address taken, or a pointer followed, to match
-// the method's receiver type.
+// the receiver, which is returned along with the procedure.
 func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, NodeT) {
 	method := selection.Obj().(*types.Func)
 	vart := env.lookupObj(method.Origin())
@@ -1247,9 +1256,26 @@ func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, c
 	}
 	receiver := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
 	typ := env.typeInfo.Types[x.X].Type
+	receiver = methodReceiver(receiver, typ, selection, x.Sel.Pos(), calls)
+	env.notePackageRef(vart)
+	return MakeReferenceNode(vart), receiver
+}
+
+// Returns the receiver for the method that 'selection' selects from
+// 'receiver', of type 'typ'.  It is reached through the embedded fields
+// on the selection's path, and then has its address taken, or a pointer
+// followed, to match the method's receiver type.
+func methodReceiver(
+	receiver NodeT,
+	typ types.Type,
+	selection *types.Selection,
+	pos token.Pos,
+	calls *CallsT,
+) NodeT {
+	method := selection.Obj().(*types.Func)
 	path := selection.Index()
 	if 1 < len(path) {
-		lhs := cpsFieldPath(receiver, typ, path[:len(path)-1], x.Sel.Pos(), calls)
+		lhs := cpsFieldPath(receiver, typ, path[:len(path)-1], pos, calls)
 		receiver, typ = lhs.read(calls), lhs.valueType()
 	}
 	recvType := method.Signature().Recv().Type()
@@ -1262,7 +1288,7 @@ func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, c
 		// to a pointer explict.
 		if !isAggregateType(typ) {
 			panic(fmt.Sprintf("pointer methods of non-struct types are not supported at %s",
-				source(x.Pos())))
+				source(pos)))
 		}
 		pointerVar := calls.BuildCall("aggregateToPointer", "v", recvType, receiver)
 		receiver = MakeReferenceNode(pointerVar)
@@ -1274,9 +1300,105 @@ func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, c
 		}
 		receiver = MakeReferenceNode(calls.BuildCall(primop, "v", pointer.Elem(), receiver))
 	}
+	calls.SetLastSource(pos)
+	return receiver
+}
+
+// x.m, not called, is methodValue(m, x), a procedure that calls the
+// method with x's value at this point as its receiver.  An aggregate
+// receiver is copied, as later changes to x do not change the
+// receiver.  methodValue's simplifier turns calls to it into calls to
+// the method.
+func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) NodeT {
+	fun, receiver := cpsMethodCall(x, selection, env, calls)
+	receiver = freshAggregateCopy(receiver, receiver.(*ReferenceNodeT).Variable.Type, calls)
+	value := calls.BuildCall("methodValue", x.Sel.Name, selection.Type(), fun, receiver)
 	calls.SetLastSource(x.Sel.Pos())
+	return MakeReferenceNode(value)
+}
+
+// T.m is a procedure whose first parameter is the receiver.  When it is
+// called, and the receiver types are the same, it is the method itself.
+// Otherwise it is a package procedure, made the first time it is needed,
+// that gets the method's receiver from its first parameter and calls
+// the method.  This adjusts the receiver when the method is promoted
+// from an embedded field, or T is a pointer type and the method's
+// receiver is not.  A method itself is never a value, as it takes its
+// receiver where a procedure value's closure goes (see
+// cps/method_value.go).  The procedure's name is like the expression,
+// such as '(T).m' or '(*T).m', which no declared procedure can have.
+func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, isCalled bool, env *envT) NodeT {
+	method := selection.Obj().(*types.Func)
+	vart := env.lookupObj(method.Origin())
+	if vart == nil {
+		panic(fmt.Sprintf("no binding for method %s", x.Sel.Name))
+	}
 	env.notePackageRef(vart)
-	return MakeReferenceNode(vart), receiver
+	isMethodReceiver := len(selection.Index()) == 1 &&
+		types.Identical(selection.Recv(), method.Signature().Recv().Type())
+	if isCalled && isMethodReceiver {
+		return MakeReferenceNode(vart)
+	}
+	recvName := types.TypeString(selection.Recv(), func(*types.Package) string { return "" })
+	name := "(" + recvName + ")." + method.Name()
+	forwarder := env.madeProcs[name]
+	if forwarder == nil {
+		forwarder = MakeVariable(name, selection.Type())
+		forwarder.Flags["package"] = true
+		env.madeProcs[name] = forwarder
+		proc := makeForwarder(name, selection.Type().(*types.Signature), x.Sel.Pos(),
+			func(params []NodeT, calls *CallsT) (NodeT, []NodeT) {
+				receiver := params[0]
+				if !isMethodReceiver {
+					receiver = methodReceiver(receiver, selection.Recv(), selection, x.Sel.Pos(), calls)
+				}
+				return MakeReferenceNode(vart), append([]NodeT{receiver}, params[1:]...)
+			})
+		Push(&env.newMadeProcs, madeProcT{forwarder, proc})
+	}
+	return MakeReferenceNode(forwarder)
+}
+
+// A procedure made by the front end, and its variable.
+type madeProcT struct {
+	vart *VariableT
+	proc *CallNodeT
+}
+
+// Returns a procedure named 'name', of type 'sig', that calls a
+// procedure and returns its results.  'call' is given references to the procedure's
+// parameters, and returns the procedure to call and its arguments,
+// adding any calls it needs to 'calls'.  Aggregate parameters are not
+// copied, as the called procedure copies them.
+func makeForwarder(
+	name string,
+	sig *types.Signature,
+	pos token.Pos,
+	call func(params []NodeT, calls *CallsT) (NodeT, []NodeT),
+) *CallNodeT {
+	contVar := MakeVariable("c", sig.Results())
+	vars := []*VariableT{contVar}
+	params := []NodeT{}
+	for i := range sig.Params().Len() {
+		param := MakeVariable("p", sig.Params().At(i).Type())
+		Push(&vars, param)
+		Push(&params, NodeT(MakeReferenceNode(param)))
+	}
+	lambda := MakeLambda(name, ProcLambda, vars)
+	calls := MakeCalls()
+	fun, args := call(params, calls)
+	results := []any{contVar}
+	resultVars := []*VariableT{}
+	for i := range sig.Results().Len() {
+		result := MakeVariable("v", sig.Results().At(i).Type())
+		Push(&resultVars, result)
+		Push(&results, any(MakeReferenceNode(result)))
+	}
+	calls.AddCall(LookupPrimop("procCall"), resultVars, append([]NodeT{fun}, args...))
+	calls.SetLastSource(pos)
+	calls.BuildFinalCall("return", 0, results...)
+	calls.AddFirst(lambda)
+	return lambda
 }
 
 // Create a call to the primop and return a reference node bount to

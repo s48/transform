@@ -11,6 +11,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 func init() { fmt.Sprintf("") } // suppress '"fmt" imported and not used' error
@@ -24,6 +25,18 @@ func ReplaceInput(oldNode NodeT, newNode NodeT) {
 	Erase(DetachInput(oldNode))
 	AttachInput(parent, index, newNode)
 	MarkChanged(parent)
+}
+
+// Inserts 'node' as call's i'th input, moving the inputs from i on up
+// by one.
+func InsertInput(call *CallNodeT, i int, node NodeT) {
+	call.Inputs = slices.Insert(call.Inputs, i, nil)
+	for j := i + 1; j < len(call.Inputs); j++ {
+		call.Inputs[j].SetIndex(j)
+	}
+	call.Inputs[i] = node
+	node.SetParent(call)
+	node.SetIndex(i)
 }
 
 func ReplaceNext(oldNode *CallNodeT, newNode *CallNodeT) {
@@ -357,6 +370,8 @@ func CalledNode(node *CallNodeT) NodeT {
 	return nil
 }
 
+// Returns the lambda that 'call' calls, or nil if it is not known, as
+// for a procCall of a procedure value.
 func CalledLambda(call *CallNodeT) *CallNodeT {
 	rawCalledNode := call.Inputs[0]
 	switch calledNode := rawCalledNode.(type) {
@@ -365,16 +380,20 @@ func CalledLambda(call *CallNodeT) *CallNodeT {
 	case *ReferenceNodeT:
 		vart := calledNode.Variable
 		binder := vart.Binder
+		if binder == nil {
+			return nil
+		}
 		switch binder.Primop.Name() {
 		case "let", "letrec":
-			for i := 0; ; i++ {
-				if vart == binder.Outputs[i] {
-					return binder.Inputs[i].(*CallNodeT)
-				}
+			lambda, isLambda := binder.Inputs[slices.Index(binder.Outputs, vart)].(*CallNodeT)
+			if isLambda {
+				return lambda
 			}
-		default:
+		}
+		if call.Primop.Name() != "procCall" {
 			panic("unknown called-variable binding call " + CallString(binder))
 		}
+		return nil
 	default:
 		panic("unknown called node type")
 	}
