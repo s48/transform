@@ -313,7 +313,17 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 		converted.Add(vart)
 		fmt.Printf("converting %s\n", vart)
 		funcType := frontEnd.TypesInfo.Defs[funcDecl.Name].Type()
-		val := CpsFunc(funcDecl.Name.Name, funcDecl.Type, funcDecl.Body, funcType, env)
+		name := funcDecl.Name.Name
+		if funcDecl.Recv != nil {
+			// T.m, so that methods of different types have different names.
+			recvType := funcType.(*types.Signature).Recv().Type()
+			pointer, isPointer := recvType.(*types.Pointer)
+			if isPointer {
+				recvType = pointer.Elem()
+			}
+			name = recvType.(*types.Named).Obj().Name() + "." + name
+		}
+		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
 		if debug {
 			fmt.Printf("%s CPS ================", vart)
 			PpCps(val)

@@ -129,12 +129,25 @@ func (env *envT) lookupObj(obj types.Object) *VariableT {
 
 //----------------------------------------------------------------
 
-func CpsFunc(name string, funcType *ast.FuncType, body *ast.BlockStmt, typ types.Type, env *envT) *CallNodeT {
+// 'recv' is a method's receiver, which is its first parameter, and nil
+// for other procedures.
+func CpsFunc(
+	name string,
+	recv *ast.FieldList,
+	funcType *ast.FuncType,
+	body *ast.BlockStmt,
+	typ types.Type,
+	env *envT) *CallNodeT {
+
 	contVar := MakeVariable("c", typ.(*types.Signature).Results())
 	env.returnVars.Push(contVar)
 	calls := MakeCalls()
 	env.currentBlock.Push(calls)
-	vars := makeFieldVars(funcType.Params.List, true, env, calls)
+	params := funcType.Params.List
+	if recv != nil {
+		params = append(slices.Clone(recv.List), params...)
+	}
+	vars := makeFieldVars(params, true, env, calls)
 	if funcType.Results != nil {
 		vars = append(vars, makeFieldVars(funcType.Results.List, false, env, calls)...)
 	}
@@ -154,10 +167,14 @@ func CpsFunc(name string, funcType *ast.FuncType, body *ast.BlockStmt, typ types
 
 // Make the variables for a procedures arguments and returns.  Aggregate
 // arguments are copied, as the caller passes a reference to its value
-// (see PointerLhsT).
+// (see PointerLhsT).  An unnamed parameter gets a variable that is not
+// used.  Unnamed results have none.
 func makeFieldVars(fields []*ast.Field, isParams bool, env *envT, calls *CallsT) []*VariableT {
 	vars := []*VariableT{}
 	for _, field := range fields {
+		if len(field.Names) == 0 && isParams {
+			vars = append(vars, MakeVariable("_", env.typeInfo.Types[field.Type].Type))
+		}
 		for _, ident := range field.Names {
 			paramVarType := env.typeInfo.Defs[ident].Type() // .Underlying()
 			paramVar := MakeVariable(ident.Name, paramVarType)
@@ -909,7 +926,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		max := bound(x.Max, capacity)
 		return makeExprCall("slice", x.Lbrack, x, env, calls, value, low, high, max)
 	case *ast.FuncLit: // .Type *FuncType   .Body *BlockStmt
-		return []NodeT{CpsFunc("@", x.Type, x.Body, env.typeInfo.Types[x].Type, env)}
+		return []NodeT{CpsFunc("@", nil, x.Type, x.Body, env.typeInfo.Types[x].Type, env)}
 	case *ast.SelectorExpr:
 		// 'const' from another package
 		typeAndValue := env.typeInfo.Types[x]
@@ -1012,6 +1029,14 @@ func structFieldIndex(structType *types.Struct, name string) int64 {
 	panic(fmt.Sprintf("struct %s has no field %s", structType, name))
 }
 
+// Called before making a reference to 'vart'.  The first reference to a
+// package variable may be to a function that needs to be converted.
+func (env *envT) notePackageRef(vart *VariableT) {
+	if vart.HasFlag("package") && len(vart.Refs) == 0 && vart.Flags["primop"] == nil {
+		Push(&env.newPackageVars, vart)
+	}
+}
+
 func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 	typeAndValue := env.typeInfo.Types[ident]
 	if typeAndValue.IsValue() && typeAndValue.Value != nil {
@@ -1033,11 +1058,7 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 		vart.Flags["package"] = true
 		vart.Flags["primop"] = primop
 	}
-	if vart.HasFlag("package") && len(vart.Refs) == 0 && vart.Flags["primop"] == nil {
-		// The first reference to a package variable.  It may be a
-		// function that needs to be converted.
-		Push(&env.newPackageVars, vart)
-	}
+	env.notePackageRef(vart)
 	if vart.HasFlag("package") {
 		// 'var' variables always get "packageRef", 'func' ones do
 		// if not being called.
@@ -1094,8 +1115,10 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 		Erase(cpsExpr(callExpr.Args[0], env, calls)[0])
 		return []NodeT{MakeLiteral(big.NewInt(length), types.Typ[types.Int])}
 	}
-	args := cpsArguments(callExpr.Args, env, calls)
+	// The called expression, including a method's receiver, comes first,
+	// as any calls in it are before those in the arguments.
 	fun, object := cpsCalledExpr(callExpr.Fun, env, calls)
+	args := cpsArguments(callExpr.Args, env, calls)
 	if object != nil {
 		args = append([]NodeT{object}, args...)
 	}
@@ -1194,25 +1217,67 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 		return cpsIdent(x, true, env, calls), nil
 	case *ast.SelectorExpr:
 		selection := env.typeInfo.Selections[x]
-		if selection != nil && selection.Kind() == types.FieldVal {
-			// calling a function stored in a field
-			return cpsExpr(expr, env, calls)[0], nil
-		}
-		switch base := x.X.(type) {
-		case *ast.Ident:
-			switch env.typeInfo.Uses[base].(type) {
-			// non-const import from another package
-			case *types.PkgName:
-				return MakeReferenceNode(env.lookupVar(x.Sel)), nil
+		if selection != nil {
+			switch selection.Kind() {
+			case types.FieldVal:
+				// calling a function stored in a field
+				return cpsExpr(expr, env, calls)[0], nil
+			case types.MethodVal:
+				return cpsMethodCall(x, selection, env, calls)
+			default:
+				panic(fmt.Sprintf("method expressions are not supported at %s", source(x.Pos())))
 			}
 		}
-		vart := env.lookupObj(env.typeInfo.ObjectOf(x.Sel).(*types.Func).Origin())
-		if vart == nil {
-			panic(fmt.Sprintf("no binding for method %s", x.Sel.Name))
-		}
-		return MakeReferenceNode(vart), cpsExpr(x.X, env, calls)[0]
+		// non-const import from another package
+		return MakeReferenceNode(env.lookupVar(x.Sel)), nil
 	}
 	return cpsExpr(expr, env, calls)[0], nil
+}
+
+// x.m(...), where 'm' is a method of x's type, or of the type of a field
+// embedded in it.  The method is a procedure whose first argument is
+// the receiver, which is returned along with the procedure.  The
+// receiver is reached through the embedded fields on the selection's
+// path, and then has its address taken, or a pointer followed, to match
+// the method's receiver type.
+func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, NodeT) {
+	method := selection.Obj().(*types.Func)
+	vart := env.lookupObj(method.Origin())
+	if vart == nil {
+		panic(fmt.Sprintf("no binding for method %s", x.Sel.Name))
+	}
+	receiver := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+	typ := env.typeInfo.Types[x.X].Type
+	path := selection.Index()
+	if 1 < len(path) {
+		lhs := cpsFieldPath(receiver, typ, path[:len(path)-1], x.Sel.Pos(), calls)
+		receiver, typ = lhs.read(calls), lhs.valueType()
+	}
+	recvType := method.Signature().Recv().Type()
+	_, wantPointer := recvType.(*types.Pointer)
+	pointer, havePointer := typ.Underlying().(*types.Pointer)
+	if havePointer == wantPointer {
+		// nothing to do
+	} else if wantPointer {
+		// We (should) have an aggregate, make the implicit conversion
+		// to a pointer explict.
+		if !isAggregateType(typ) {
+			panic(fmt.Sprintf("pointer methods of non-struct types are not supported at %s",
+				source(x.Pos())))
+		}
+		pointerVar := calls.BuildCall("aggregateToPointer", "v", recvType, receiver)
+		receiver = MakeReferenceNode(pointerVar)
+	} else {
+		// Don't want the pointer, so dereference it.
+		primop := "pointerRef"
+		if isAggregateType(pointer.Elem()) {
+			primop = "pointerToAggregate"
+		}
+		receiver = MakeReferenceNode(calls.BuildCall(primop, "v", pointer.Elem(), receiver))
+	}
+	calls.SetLastSource(x.Sel.Pos())
+	env.notePackageRef(vart)
+	return MakeReferenceNode(vart), receiver
 }
 
 // Create a call to the primop and return a reference node bount to
@@ -1346,14 +1411,18 @@ func cpsFieldLhs(x *ast.SelectorExpr, env *envT, calls *CallsT) LhsT {
 		panic(fmt.Sprintf("unsupported selector expression at %s", source(x.Pos())))
 	}
 	value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
-	typ := env.typeInfo.Types[x.X].Type
-	path := selection.Index()
+	return cpsFieldPath(value, env.typeInfo.Types[x.X].Type, selection.Index(), x.Sel.Pos(), calls)
+}
+
+// The L-value at the end of a path of field indexes starting from
+// 'value', of type 'typ'.
+func cpsFieldPath(value NodeT, typ types.Type, path []int, pos token.Pos, calls *CallsT) LhsT {
 	for i, fieldIndex := range path {
 		pointer, isPointer := typ.Underlying().(*types.Pointer)
 		if isPointer {
 			typ = pointer.Elem()
 			structVar := calls.BuildCall("pointerToAggregate", "v", typ, value)
-			calls.SetLastSource(x.Sel.Pos())
+			calls.SetLastSource(pos)
 			value = MakeReferenceNode(structVar)
 		}
 		fieldType := typ.Underlying().(*types.Struct).Field(fieldIndex).Type()
@@ -1366,8 +1435,8 @@ func cpsFieldLhs(x *ast.SelectorExpr, env *envT, calls *CallsT) LhsT {
 		}
 		pointerVar := MakeVariable("v", pointerType)
 		calls.BuildVarCall("fieldPointer", pointerVar, value, index)
-		calls.SetLastSource(x.Sel.Pos())
-		lhs := &PointerLhsT{readPrimop, "pointerSet", pointerVar, x.Sel.Pos(), false}
+		calls.SetLastSource(pos)
+		lhs := &PointerLhsT{readPrimop, "pointerSet", pointerVar, pos, false}
 		if i == len(path)-1 {
 			return lhs
 		}
