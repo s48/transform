@@ -50,11 +50,9 @@ type ClosureTypesT interface {
 func ConvertClosures(top *CallNodeT, closureTypes ClosureTypesT) {
 	// The closures' structs, by the variables of their procedures.
 	structs := map[*VariableT]*VariableT{}
-	for _, proc := range findFreeVars(top) {
-		if 0 < len(proc.free) {
-			procVar, structVar := makeClosure(proc, structs, closureTypes)
-			structs[procVar] = structVar
-		}
+	for _, proc := range removeNonClosures(findFreeVars(top)) {
+		procVar, structVar := makeClosure(proc, structs, closureTypes)
+		structs[procVar] = structVar
 	}
 }
 
@@ -74,32 +72,17 @@ type procFreeVarsT struct {
 	free   map[*VariableT][]*ReferenceNodeT
 }
 
-// Returns the procedures in 'top', other than 'top' itself, with their
-// free variables, innermost first and otherwise in order.  This is the
-// order they are converted in.
+// Returns all of the procedures in 'top', other than 'top' itself,
+// with their free variables, if any, innermost first and otherwise in
+// order.  This is the order closures are converted in.  Package variables are not free
+// variables, but local procedures are.
 //
 // Each call's flag is set to its procedure nesting depth while it is
 // being walked, which for a variable's binder is the depth the variable
 // is bound at.  A variable referenced at a greater depth is a free
-// variable of the procedures between the two.  Package variables and
-// procedures are not values here, so they are not free variables,
-// except for a closure, whose struct is used to call it.  A closure's
-// free variables are all found before any call to it is reached, as a
-// 'let' binding a procedure is walked before its body.
+// variable of the procedures between the two.
 func findFreeVars(top *CallNodeT) []*procFreeVarsT {
 	procs := []*procFreeVarsT{}
-	procFree := map[*CallNodeT]*procFreeVarsT{}
-	isFreeVar := func(vart *VariableT) bool {
-		if vart.Binder == nil || vart.HasFlag("package") {
-			return false
-		}
-		if !isProcVariable(vart) {
-			return true
-		}
-		binder := vart.Binder
-		lambda := binder.Inputs[slices.Index(binder.Outputs, vart)].(*CallNodeT)
-		return procFree[lambda] != nil && 0 < len(procFree[lambda].free)
-	}
 	// 'enclosing' has the enclosing procedures, outermost first, so the
 	// one at depth d is enclosing[d-1].
 	var find func(call *CallNodeT, depth int, enclosing []*procFreeVarsT)
@@ -120,7 +103,7 @@ func findFreeVars(top *CallNodeT) []*procFreeVarsT {
 				find(input, depth, enclosing)
 			case *ReferenceNodeT:
 				vart := input.Variable
-				if isFreeVar(vart) && vart.Binder.flag < depth {
+				if vart.Binder != nil && !vart.HasFlag("package") && vart.Binder.flag < depth {
 					for d := vart.Binder.flag; d < depth-1; d++ {
 						enclosing[d].addFree(vart)
 					}
@@ -133,12 +116,55 @@ func findFreeVars(top *CallNodeT) []*procFreeVarsT {
 		}
 		call.flag = 0
 		if mine != nil && call != top {
-			procFree[call] = mine
 			Push(&procs, mine)
 		}
 	}
 	find(top, 0, nil)
 	return procs
+}
+
+// Returns the closures in 'procs', in the same order, after removing
+// the free variables that are procedures other than closures, as those
+// are called directly and need no value.  Closures' structs
+// are used to call them.  A procedure is a closure if it has a free
+// variable that is not a procedure, or one that is a closure.  This is
+// repeated until nothing changes, as a chain of calls between
+// procedures in a 'letrec' can be in any order.
+func removeNonClosures(procs []*procFreeVarsT) []*procFreeVarsT {
+	procFree := map[*CallNodeT]*procFreeVarsT{}
+	for _, proc := range procs {
+		procFree[proc.proc] = proc
+	}
+	procOf := func(vart *VariableT) *procFreeVarsT {
+		binder := vart.Binder
+		return procFree[binder.Inputs[slices.Index(binder.Outputs, vart)].(*CallNodeT)]
+	}
+	isClosure := map[*procFreeVarsT]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, proc := range procs {
+			if isClosure[proc] {
+				continue
+			}
+			for vart := range proc.free {
+				if !isProcVariable(vart) || isClosure[procOf(vart)] {
+					isClosure[proc] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	closures := []*procFreeVarsT{}
+	for _, proc := range procs {
+		if isClosure[proc] {
+			maps.DeleteFunc(proc.free, func(vart *VariableT, _ []*ReferenceNodeT) bool {
+				return isProcVariable(vart) && !isClosure[procOf(vart)]
+			})
+			Push(&closures, proc)
+		}
+	}
+	return closures
 }
 
 // Adds 'vart' as a free variable, along with any of its references.
