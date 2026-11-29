@@ -557,6 +557,25 @@ type BasicBlockT interface {
 	getEnd() *CallNodeT
 }
 
+// A BasicBlockT that is not a basic block, so that an analysis can keep
+// its own data for a call in the call's Block field, by embedding this
+// in a struct of that data.  Its methods are never called, as the call
+// is not in a list of basic blocks.  The analysis has to set the Block
+// fields back to nil when it is done, as CheckNode requires.
+type DummyBlockT struct{}
+
+func (DummyBlockT) initialize(start *CallNodeT, end *CallNodeT) {
+	panic("DummyBlockT is not a basic block")
+}
+
+func (DummyBlockT) addNext(next BasicBlockT) {
+	panic("DummyBlockT is not a basic block")
+}
+
+func (DummyBlockT) getEnd() *CallNodeT {
+	panic("DummyBlockT is not a basic block")
+}
+
 func FindBasicBlocks[BB BasicBlockT](top *CallNodeT, makeBlock func() BB) []BB {
 	blocks := []BB{}
 	var findBlock func(start *CallNodeT) BB

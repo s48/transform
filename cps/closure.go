@@ -80,11 +80,11 @@ type closureConverterT struct {
 
 // Returns 'top' and the procedures in it, sorted by Id.
 func ConvertClosures(top *CallNodeT, closureTypes ClosureTypesT) []*CallNodeT {
-	procs := findFreeVars(top)
+	procs := findFreeVars(top, makeProcFreeVars)
 	bindProcValues(procs, closureTypes)
 	isValue := map[*CallNodeT]bool{}
 	for _, proc := range procs {
-		isValue[proc.proc] = slices.ContainsFunc(procVariable(proc.proc).Refs, isValueRef)
+		isValue[proc] = slices.ContainsFunc(procVariable(proc).Refs, isValueRef)
 	}
 	closures := removeNonClosures(procs)
 	conv := &closureConverterT{
@@ -93,16 +93,16 @@ func ConvertClosures(top *CallNodeT, closureTypes ClosureTypesT) []*CallNodeT {
 		moved:  map[*ReferenceNodeT]*ReferenceNodeT{},
 	}
 	for _, proc := range procs {
-		if isValue[proc.proc] && !slices.Contains(closures, proc) {
-			conv.makeCodeClosures(proc.proc)
+		if isValue[proc] && !slices.Contains(closures, proc) {
+			conv.makeCodeClosures(proc)
 		}
 	}
 	for _, proc := range closures {
-		conv.makeClosure(proc, isValue[proc.proc])
+		conv.makeClosure(proc, isValue[proc])
 	}
-	result := []*CallNodeT{top}
-	for _, proc := range procs {
-		Push(&result, proc.proc)
+	result := append([]*CallNodeT{top}, procs...)
+	for _, proc := range result {
+		proc.Block = nil
 	}
 	slices.SortFunc(result, func(x, y *CallNodeT) int { return x.Id - y.Id })
 	return result
@@ -113,9 +113,8 @@ func ConvertClosures(top *CallNodeT, closureTypes ClosureTypesT) []*CallNodeT {
 // input to.  These are procedures used as values, such as a func
 // literal passed as an argument.  The new variable's one reference is
 // in the same procedure as the 'let', so it is not a free variable.
-func bindProcValues(procs []*procFreeVarsT, closureTypes ClosureTypesT) {
-	for _, proc := range procs {
-		lambda := proc.proc
+func bindProcValues(procs []*CallNodeT, closureTypes ClosureTypesT) {
+	for _, lambda := range procs {
 		call := lambda.Parent()
 		name := call.Primop.Name()
 		if name == "let" || name == "letrec" {
@@ -156,34 +155,67 @@ func procVariable(proc *CallNodeT) *VariableT {
 // it and its uses as a value.  Once the closure is converted, each of
 // these is replaced by, or passes, a reference to the closure's value,
 // and that is the free reference.
+//
+// findFreeVars puts each procedure's procFreeVarsT in its Block field.
 type procFreeVarsT struct {
-	proc   *CallNodeT
-	parent *procFreeVarsT // the enclosing procedure
+	DummyBlockT
+	parent *CallNodeT // the enclosing procedure
 	free   map[*VariableT][]*ReferenceNodeT
 }
 
+func makeProcFreeVars() *procFreeVarsT {
+	return &procFreeVarsT{free: map[*VariableT][]*ReferenceNodeT{}}
+}
+
+func (proc *procFreeVarsT) setParent(parent *CallNodeT)                { proc.parent = parent }
+func (proc *procFreeVarsT) freeVars() map[*VariableT][]*ReferenceNodeT { return proc.free }
+
+// The free variables of 'proc', from findFreeVars.
+func freeVarsOf(proc *CallNodeT) *procFreeVarsT {
+	return proc.Block.(*procFreeVarsT)
+}
+
+// What findFreeVars puts in a procedure's Block field: the procedure's
+// enclosing procedure, which is nil for 'top', and its free variables,
+// with the references to each of them that are directly in the
+// procedure.
+type freeVarsT interface {
+	BasicBlockT
+	setParent(parent *CallNodeT)
+	freeVars() map[*VariableT][]*ReferenceNodeT
+}
+
 // Returns all of the procedures in 'top', other than 'top' itself,
-// with their free variables, if any, innermost first and otherwise in
-// order.  This is the order closures are converted in.  Package variables are not free
-// variables, but local procedures are.
+// innermost first and otherwise in order.  This is the order closures
+// are converted in.  The Block field of each procedure, and of 'top',
+// is set to a new freeVarsT from 'makeFreeVars', which has the
+// procedure's free variables, if any.  The caller has to set them back
+// to nil.  Package variables are not free variables, but local
+// procedures are.
 //
 // Each call's flag is set to its procedure nesting depth while it is
 // being walked, which for a variable's binder is the depth the variable
 // is bound at.  A variable referenced at a greater depth is a free
 // variable of the procedures between the two.
-func findFreeVars(top *CallNodeT) []*procFreeVarsT {
-	procs := []*procFreeVarsT{}
+func findFreeVars[FV freeVarsT](top *CallNodeT, makeFreeVars func() FV) []*CallNodeT {
+	procs := []*CallNodeT{}
+	// Adds 'vart' as a free variable of 'proc', along with any of its
+	// references.
+	addFree := func(proc *CallNodeT, vart *VariableT, refs ...*ReferenceNodeT) {
+		free := proc.Block.(FV).freeVars()
+		free[vart] = append(free[vart], refs...)
+	}
 	// 'enclosing' has the enclosing procedures, outermost first, so the
 	// one at depth d is enclosing[d-1].
-	var find func(call *CallNodeT, depth int, enclosing []*procFreeVarsT)
-	find = func(call *CallNodeT, depth int, enclosing []*procFreeVarsT) {
-		var mine *procFreeVarsT
+	var find func(call *CallNodeT, depth int, enclosing []*CallNodeT)
+	find = func(call *CallNodeT, depth int, enclosing []*CallNodeT) {
 		if call.CallType == ProcLambda {
-			mine = &procFreeVarsT{proc: call, free: map[*VariableT][]*ReferenceNodeT{}}
+			mine := makeFreeVars()
 			if 0 < depth {
-				mine.parent = enclosing[depth-1]
+				mine.setParent(enclosing[depth-1])
 			}
-			enclosing = append(slices.Clip(enclosing), mine)
+			call.Block = mine
+			enclosing = append(slices.Clip(enclosing), call)
 			depth += 1
 		}
 		call.flag = depth
@@ -195,9 +227,9 @@ func findFreeVars(top *CallNodeT) []*procFreeVarsT {
 				vart := input.Variable
 				if vart.Binder != nil && !vart.HasFlag("package") && vart.Binder.flag < depth {
 					for d := vart.Binder.flag; d < depth-1; d++ {
-						enclosing[d].addFree(vart)
+						addFree(enclosing[d], vart)
 					}
-					enclosing[depth-1].addFree(vart, input)
+					addFree(enclosing[depth-1], vart, input)
 				}
 			}
 		}
@@ -205,8 +237,8 @@ func findFreeVars(top *CallNodeT) []*procFreeVarsT {
 			find(next, depth, enclosing)
 		}
 		call.flag = 0
-		if mine != nil && call != top {
-			Push(&procs, mine)
+		if call.CallType == ProcLambda && call != top {
+			Push(&procs, call)
 		}
 	}
 	find(top, 0, nil)
@@ -220,23 +252,19 @@ func findFreeVars(top *CallNodeT) []*procFreeVarsT {
 // variable that is not a procedure, or one that is a closure.  This is
 // repeated until nothing changes, as a chain of calls between
 // procedures in a 'letrec' can be in any order.
-func removeNonClosures(procs []*procFreeVarsT) []*procFreeVarsT {
-	procFree := map[*CallNodeT]*procFreeVarsT{}
-	for _, proc := range procs {
-		procFree[proc.proc] = proc
-	}
-	procOf := func(vart *VariableT) *procFreeVarsT {
+func removeNonClosures(procs []*CallNodeT) []*CallNodeT {
+	procOf := func(vart *VariableT) *CallNodeT {
 		binder := vart.Binder
-		return procFree[binder.Inputs[slices.Index(binder.Outputs, vart)].(*CallNodeT)]
+		return binder.Inputs[slices.Index(binder.Outputs, vart)].(*CallNodeT)
 	}
-	isClosure := map[*procFreeVarsT]bool{}
+	isClosure := map[*CallNodeT]bool{}
 	for changed := true; changed; {
 		changed = false
 		for _, proc := range procs {
 			if isClosure[proc] {
 				continue
 			}
-			for vart := range proc.free {
+			for vart := range freeVarsOf(proc).free {
 				if !isProcVariable(vart) || isClosure[procOf(vart)] {
 					isClosure[proc] = true
 					changed = true
@@ -245,21 +273,16 @@ func removeNonClosures(procs []*procFreeVarsT) []*procFreeVarsT {
 			}
 		}
 	}
-	closures := []*procFreeVarsT{}
+	closures := []*CallNodeT{}
 	for _, proc := range procs {
 		if isClosure[proc] {
-			maps.DeleteFunc(proc.free, func(vart *VariableT, _ []*ReferenceNodeT) bool {
+			maps.DeleteFunc(freeVarsOf(proc).free, func(vart *VariableT, _ []*ReferenceNodeT) bool {
 				return isProcVariable(vart) && !isClosure[procOf(vart)]
 			})
 			Push(&closures, proc)
 		}
 	}
 	return closures
-}
-
-// Adds 'vart' as a free variable, along with any of its references.
-func (proc *procFreeVarsT) addFree(vart *VariableT, refs ...*ReferenceNodeT) {
-	proc.free[vart] = append(proc.free[vart], refs...)
 }
 
 // Whether 'vart' is bound to a procedure by a 'let' or 'letrec'.
@@ -300,15 +323,16 @@ func (conv *closureConverterT) makeCodeClosures(proc *CallNodeT) {
 
 // Makes 'proc' a closure.  A closure used as a value has the code
 // pointer as its first field.
-func (conv *closureConverterT) makeClosure(proc *procFreeVarsT, isValue bool) {
-	binder := proc.proc.Parent()
+func (conv *closureConverterT) makeClosure(proc *CallNodeT, isValue bool) {
+	binder := proc.Parent()
 	if binder == nil || binder.Primop.Name() != "let" {
 		panic(fmt.Sprintf("procedure %s_%d has free variables but is not bound by 'let'",
-			proc.proc.Name, proc.proc.Id))
+			proc.Name, proc.Id))
 	}
-	procVar := procVariable(proc.proc)
+	procVar := procVariable(proc)
 	procRefs := slices.Clone(procVar.Refs)
-	freeVars := slices.Collect(maps.Keys(proc.free))
+	free := freeVarsOf(proc)
+	freeVars := slices.Collect(maps.Keys(free.free))
 	// Largest first, as each field's alignment is its size, so there is
 	// no padding.  Then by Id, so that the order is always the same.
 	slices.SortFunc(freeVars, func(x, y *VariableT) int {
@@ -331,15 +355,15 @@ func (conv *closureConverterT) makeClosure(proc *procFreeVarsT, isValue bool) {
 	// procedure is bound, for its code pointer.  The procedure gets it as
 	// a parameter, and reads the free variables from it.
 	body := binder.Next[0]
-	structVar := MakeVariable(proc.proc.Name+"Closure", structType)
+	structVar := MakeVariable(proc.Name+"Closure", structType)
 	InsertCallParent(body, MakeCall(LookupPrimop("new"), []*VariableT{structVar}))
 	if isValue {
 		conv.setCode(body, structVar, procVar)
 	}
-	closureVar := addClosureParam(proc.proc, structType)
+	closureVar := addClosureParam(proc, structType)
 	for i, vart := range freeVars {
-		conv.storeField(body, structVar, first+i, vart, proc.parent)
-		for _, ref := range proc.free[vart] {
+		conv.storeField(body, structVar, first+i, vart, freeVarsOf(free.parent))
+		for _, ref := range free.free[vart] {
 			conv.readField(ref, closureVar, first+i, vart)
 		}
 	}
@@ -396,7 +420,7 @@ func (conv *closureConverterT) storeField(
 	ref := MakeReferenceNode(conv.value(vart))
 	_, isParentFree := parent.free[vart]
 	if isParentFree {
-		parent.addFree(vart, ref)
+		parent.free[vart] = append(parent.free[vart], ref)
 	}
 	fieldType := conv.fieldType(vart)
 	fieldValue := NodeT(ref)
