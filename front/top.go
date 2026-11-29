@@ -325,6 +325,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			// The back end gives methods an entry point for method values.
 			vart.Flags["method"] = true
 		}
+		findNilTypes(funcDecl, env)
 		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
 		// Only top-level procedures can be checked, as nested ones may
 		// have free variables.

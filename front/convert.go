@@ -25,6 +25,8 @@ type envT struct {
 	returnVars util.StackT[*VariableT]
 	// Type information from the Go front end.
 	typeInfo *types.Info
+	// The types of the 'nil's, found by findNilTypes.
+	nilTypes map[*ast.Ident]types.Type
 	// types.Obj -> package variable
 	packageBindings BindingsT
 	// collect package variables as they are referenced
@@ -82,6 +84,7 @@ func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT) *envT {
 		packageBindings:  pkgBindings,
 		newPackageVars:   nil,
 		madeProcs:        map[string]*VariableT{},
+		nilTypes:         map[*ast.Ident]types.Type{},
 		bindings:         BindingsT{},
 		continueBindings: BindingsT{},
 		breakBindings:    BindingsT{}}
@@ -888,6 +891,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			inputs := cpsArguments([]ast.Expr{x.Y, x.X}, env, calls)
 			return makeExprCall(primop, x.OpPos, x, env, calls, inputs...)
 		} else {
+			results, isSliceNil := cpsSliceNilComparison(x, env, calls)
+			if isSliceNil {
+				return results
+			}
 			inputs := cpsArguments([]ast.Expr{x.X, x.Y}, env, calls)
 			return makeExprCall(x.Op.String(), x.OpPos, x, env, calls, inputs...)
 		}
@@ -1047,6 +1054,9 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 	typeAndValue := env.typeInfo.Types[ident]
 	if typeAndValue.IsValue() && typeAndValue.Value != nil {
 		return MakeLiteral(typeAndValue.Value, typeAndValue.Type)
+	}
+	if typeAndValue.IsNil() {
+		return cpsNil(ident, env, calls)
 	}
 	vart := env.lookupVar(ident)
 	if vart == nil {
