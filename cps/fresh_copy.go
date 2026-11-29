@@ -69,6 +69,10 @@ func RemoveFreshCopies(top *CallNodeT) {
 }
 
 func isFreshCopy(copyCall *CallNodeT) bool {
+	// A literal, such as a string, is not newly made.
+	if !IsReferenceNode(copyCall.Inputs[0]) || !IsReferenceNode(copyCall.Inputs[1]) {
+		return false
+	}
 	destVar := copyCall.Inputs[0].(*ReferenceNodeT).Variable
 	srcVar := copyCall.Inputs[1].(*ReferenceNodeT).Variable
 	if destVar == srcVar || !isNew(destVar) || !isNew(srcVar) {

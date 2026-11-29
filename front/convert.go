@@ -827,16 +827,13 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 	case *ast.Ident:
 		return []NodeT{cpsIdent(x, false, env, calls)}
 	case *ast.BasicLit:
-		if x.Kind == token.INT {
-			n, success := new(big.Int).SetString(x.Value, 0)
-			if !success {
-				panic("could not parse '" + x.Value + "' as an integer")
-			}
-			return []NodeT{MakeLiteral(n, env.typeInfo.Types[x].Type)}
-		} else {
+		// Integers, characters, and strings.  go/types has the value.
+		typeAndValue := env.typeInfo.Types[x]
+		if typeAndValue.Value == nil {
 			panic(fmt.Sprintf("unrecognized BasicLit type %v '%s' at %s",
 				x.Kind, x.Value, source(x.Pos())))
 		}
+		return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
 	case *ast.CompositeLit:
 		return cpsCompositeLit(x, env, calls)
 	case *ast.UnaryExpr:
@@ -926,6 +923,16 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			capacity = func() NodeT {
 				return makeExprTypeCall("cap", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
 			}
+		case *types.Basic:
+			// A string has no capacity, and no 'max' (s[i:j:k] is not
+			// allowed), so its length is used.
+			if valueType.Info()&types.IsString == 0 {
+				panic(fmt.Sprintf("slicing a %s is not supported at %s", valueType, source(x.Pos())))
+			}
+			length = func() NodeT {
+				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
+			}
+			capacity = length
 		default:
 			panic(fmt.Sprintf("slicing a %s is not supported at %s", valueType, source(x.Pos())))
 		}
@@ -1169,18 +1176,53 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	return results
 }
 
-// T(x), converting x to type T.  Only conversions to types whose
-// underlying type is a basic type are handled.  They use the primop
-// named for that type, such as "int8", so a named type is converted like
-// its underlying type, and the result has the named type.
+// T(x), converting x to type T.  Conversions between integer types use
+// the primop named for the target's underlying type, such as "int8", so
+// a named type is converted like its underlying type, and the result has
+// the named type.  string(b) and []byte(s), for a []byte b and a string
+// s, copy the bytes, with bytesToString and stringToBytes.  Converting a
+// string to another string type changes only its type.  Other
+// conversions are not supported.
 func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	target := env.typeInfo.Types[callExpr].Type
+	valueType := env.typeInfo.Types[callExpr.Args[0]].Type
+	unsupported := func() {
+		panic(fmt.Sprintf("conversion from %s to %s is not supported at %s",
+			valueType, target, source(callExpr.Pos())))
+	}
+	if isStringType(target) || isStringType(valueType) {
+		value := cpsArguments(callExpr.Args, env, calls)[0]
+		if isStringType(target) && isStringType(valueType) {
+			result := calls.BuildCall("let", "v", target, value)
+			return []NodeT{MakeReferenceNode(result)}
+		} else if isStringType(target) && isByteSlice(valueType) {
+			return makeExprCall("bytesToString", callExpr.Lparen, callExpr, env, calls, value)
+		} else if isByteSlice(target) && isStringType(valueType) {
+			return makeExprCall("stringToBytes", callExpr.Lparen, callExpr, env, calls, value)
+		}
+		unsupported()
+	}
 	basic, isBasic := target.Underlying().(*types.Basic)
 	if !isBasic {
-		panic(fmt.Sprintf("conversion to %s is not supported at %s", target, source(callExpr.Pos())))
+		unsupported()
 	}
 	value := cpsArguments(callExpr.Args, env, calls)[0]
 	return makeExprCall(basic.Name(), callExpr.Lparen, callExpr, env, calls, value)
+}
+
+func isStringType(typ types.Type) bool {
+	basic, isBasic := typ.Underlying().(*types.Basic)
+	return isBasic && basic.Info()&types.IsString != 0
+}
+
+// Whether 'typ' is a slice of bytes, which may have named types.
+func isByteSlice(typ types.Type) bool {
+	slice, isSlice := typ.Underlying().(*types.Slice)
+	if !isSlice {
+		return false
+	}
+	elem, isBasic := slice.Elem().Underlying().(*types.Basic)
+	return isBasic && elem.Kind() == types.Byte
 }
 
 // If this is a call to the builtin len or cap on an array or a pointer
@@ -1493,6 +1535,14 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		case *types.Array:
 			indexPrimop = "arrayIndex"
 			elemType = xType.Elem()
+		case *types.Basic:
+			// A string's bytes are indexed like a slice's elements.  The
+			// type checker has made sure that they are only read.
+			if xType.Info()&types.IsString == 0 {
+				panic(fmt.Sprintf("indexing a %s is not supported at %s", xType, source(astNode.Pos())))
+			}
+			indexPrimop = "sliceIndex"
+			elemType = types.Typ[types.Byte]
 		default:
 			panic(fmt.Sprintf("Indexed LHS of unexpected type '%s' at %s",
 				xType,
@@ -1639,14 +1689,15 @@ func (lhs *PointerLhsT) write(value NodeT, calls *CallsT) {
 	calls.BuildNoOutputCall(lhs.writePrimop, lhs.pointer, value)
 }
 
-// Arrays, structs, and slices.  A slice is a record of a pointer to its
-// data, its length, and its capacity.
+// Arrays, structs, slices, and strings.  A slice is a record of a
+// pointer to its data, its length, and its capacity, and a string is a
+// record of a pointer to its bytes and its length.
 func isAggregateType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
 	case *types.Array, *types.Struct, *types.Slice:
 		return true
 	}
-	return false
+	return isStringType(typ)
 }
 
 // If 'typ' is an aggregate type, returns a copy of 'value' in a new
