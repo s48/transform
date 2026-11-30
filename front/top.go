@@ -344,6 +344,34 @@ func (frontEnd *FrontEndT) CompiledFuncs() []*VariableT {
 	return vars
 }
 
+// The compiled package's height in the import graph: 0 if it imports no
+// other compiled packages, and otherwise one more than the greatest
+// height of those it imports.  Every package is initialized after the
+// packages that it imports, as they have lower heights.  Each
+// compilation finds the same heights, as it has the same packages.
+func (frontEnd *FrontEndT) ImportHeight() int {
+	compiled := NewSet[string]() // the packages that are compiled, not built in
+	for _, pkg := range frontEnd.Packages {
+		compiled.Add(pkg.TypesPackage.Path())
+	}
+	heights := map[*types.Package]int{}
+	var height func(pkg *types.Package) int
+	height = func(pkg *types.Package) int {
+		result, found := heights[pkg]
+		if found {
+			return result
+		}
+		for _, imported := range pkg.Imports() {
+			if compiled.Contains(imported.Path()) {
+				result = max(result, height(imported)+1)
+			}
+		}
+		heights[pkg] = result
+		return result
+	}
+	return height(frontEnd.CompiledPackage().TypesPackage)
+}
+
 // ----------------------------------------------------------------
 
 // Converts the procedures in 'roots' and those they refer to, in that

@@ -82,8 +82,9 @@ func (frontEnd *FrontEndT) isStaticInit(init *types.Initializer) bool {
 // compiled, which does the initializations that are not static and then
 // calls the 'init' functions.  It is added to the package's procedures,
 // which ConvertFuncs converts.  Returns its variable, or nil if there is
-// nothing to do.  (Imported packages are compiled separately, and their
-// initialization is not yet run.)
+// nothing to do.  Imported packages are compiled separately, each with
+// its own initialization procedure, and the back end arranges for the
+// packages to be initialized in order.
 func (frontEnd *FrontEndT) MakeInitProc() *VariableT {
 	pos := token.NoPos
 	stmts := []ast.Stmt{}
