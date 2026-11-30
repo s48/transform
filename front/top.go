@@ -101,8 +101,11 @@ func (frontEnd *FrontEndT) LoadPackage(sourceDir string) {
 func getPackagePath(directory string) string {
 	mode := packages.NeedName
 	fmt.Printf("load package %s\n", directory)
+	// "." is the package in 'directory'.  The directory itself would be
+	// taken as an import path, which works only when it happens to be
+	// one, as for a module named for its directory.
 	packageConf := &packages.Config{Mode: mode, Dir: directory}
-	pkgs, err := packages.Load(packageConf, directory)
+	pkgs, err := packages.Load(packageConf, ".")
 	if err != nil {
 		panic(err)
 	}
