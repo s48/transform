@@ -851,6 +851,17 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			// value (see PointerLhsT), so only the type changes.
 			operand := ast.Unparen(x.X)
 			operandType := env.typeInfo.Types[operand].Type
+			literal, isLiteral := operand.(*ast.CompositeLit)
+			if isLiteral {
+				// &T{...} is a pointer to a new T.  The literal is newly
+				// made each time it is evaluated, and its value is its
+				// data.
+				value := cpsCompositeLit(literal, env, calls)[0]
+				pointerVar := calls.BuildCall("aggregateToPointer", "v",
+					types.NewPointer(operandType), value)
+				calls.SetLastSource(x.OpPos)
+				return []NodeT{MakeReferenceNode(pointerVar)}
+			}
 			if isAggregateType(operandType) {
 				value := cpsLhs(operand, false, env, calls).read(calls)
 				pointerVar := calls.BuildCall("aggregateToPointer", "v",
@@ -872,7 +883,6 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				lhs := cpsLhs(operand, false, env, calls).(*PointerLhsT)
 				return []NodeT{MakeReferenceNode(lhs.pointer)}
 			}
-			// Others, such as &T{...}, are not handled yet.
 			panic(fmt.Sprintf("taking the address of %T is not supported at %s",
 				operand, source(x.OpPos)))
 		default:
