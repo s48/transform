@@ -396,6 +396,10 @@ func cpsBlockLabels(labels []*ast.Ident, blocks [][]ast.Stmt, env *envT, calls *
 	vars := []*VariableT{}
 	for _, label := range labels {
 		labelVar := bindIdent(env.bindings, label, env.typeInfo)
+		// A label's types.Object has no type (it is Typ[Invalid]).  The
+		// variable is bound to a jump lambda, which, like those for
+		// loops and switches, has no type.
+		labelVar.Type = nil
 		labelVar.Flags["label"] = true
 		vars = append(vars, labelVar)
 	}
