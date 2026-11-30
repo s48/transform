@@ -1407,6 +1407,7 @@ func methodReceiver(
 				source(pos)))
 		}
 		pointerVar := calls.BuildCall("aggregateToPointer", "v", recvType, receiver)
+		calls.SetLastSource(pos)
 		receiver = MakeReferenceNode(pointerVar)
 	} else {
 		// Don't want the pointer, so dereference it.
@@ -1415,8 +1416,8 @@ func methodReceiver(
 			primop = "pointerToAggregate"
 		}
 		receiver = MakeReferenceNode(calls.BuildCall(primop, "v", pointer.Elem(), receiver))
+		calls.SetLastSource(pos)
 	}
-	calls.SetLastSource(pos)
 	return receiver
 }
 
