@@ -23,6 +23,10 @@ import (
 type envT struct {
 	// A stack of continuation variables to call at returns.
 	returnVars util.StackT[*VariableT]
+	// A stack, in step with returnVars, of the identifiers of the
+	// current procedure's named results, or nil if they are not named.
+	// A 'return' with no values returns these variables' values.
+	namedResults util.StackT[[]*ast.Ident]
 	// Type information from the Go front end.
 	typeInfo *types.Info
 	// The types of the 'nil's, found by findNilTypes.
@@ -155,41 +159,66 @@ func CpsFunc(
 	if recv != nil {
 		params = append(slices.Clone(recv.List), params...)
 	}
-	vars := makeFieldVars(params, true, env, calls)
-	if funcType.Results != nil {
-		vars = append(vars, makeFieldVars(funcType.Results.List, false, env, calls)...)
-	}
+	vars := makeParamVars(params, env, calls)
 	vars = append([]*VariableT{contVar}, vars...)
+	// Named results are local variables that start with their types'
+	// zero values.  They are not parameters.
+	var resultIdents []*ast.Ident
+	if funcType.Results != nil {
+		for _, field := range funcType.Results.List {
+			for _, ident := range field.Names {
+				env.bindZeroVar(ident, calls)
+				resultIdents = append(resultIdents, ident)
+			}
+		}
+	}
+	env.namedResults.Push(resultIdents)
 	lambda := MakeLambda(name, ProcLambda, vars)
 	TopLambda = lambda
 	cpsBlockStmt(body, env, calls)
 	if !calls.HasFinal() {
+		// Falling off the end is only possible without results, as Go
+		// requires a terminating statement otherwise.
 		calls.BuildFinalCall("return", 0, contVar)
 	}
+	env.namedResults.Pop()
 	env.returnVars.Pop()
 	env.currentBlock.Pop()
 	calls.AddFirst(lambda)
 	return lambda
 }
 
-// Make the variables for a procedures arguments and returns.  Aggregate
-// arguments are copied, as the caller passes a reference to its value
-// (see PointerLhsT).  An unnamed parameter gets a variable that is not
-// used.  Unnamed results have none.
-func makeFieldVars(fields []*ast.Field, isParams bool, env *envT, calls *CallsT) []*VariableT {
+// Make the variables for a procedure's parameters.  Aggregate arguments
+// are copied, as the caller passes a reference to its value (see
+// PointerLhsT).  An unnamed parameter gets a variable that is not used.
+func makeParamVars(fields []*ast.Field, env *envT, calls *CallsT) []*VariableT {
 	vars := []*VariableT{}
 	for _, field := range fields {
-		if len(field.Names) == 0 && isParams {
+		if len(field.Names) == 0 {
 			vars = append(vars, MakeVariable("_", env.typeInfo.Types[field.Type].Type))
 		}
 		for _, ident := range field.Names {
 			paramVarType := env.typeInfo.Defs[ident].Type() // .Underlying()
 			paramVar := MakeVariable(ident.Name, paramVarType)
 			vars = append(vars, paramVar)
-			env.bindLocalVarToValue(ident, MakeReferenceNode(paramVar), isParams, calls)
+			env.bindLocalVarToValue(ident, MakeReferenceNode(paramVar), true, calls)
 		}
 	}
 	return vars
+}
+
+// Bind a variable declared in the source with no initial value, which
+// starts with its type's zero value, as for 'var x T'.
+func (env *envT) bindZeroVar(ident *ast.Ident, calls *CallsT) {
+	vart := env.bindLocalVar(ident)
+	defaultValue := LookupPrimop("defaultValue")
+	if IsCellVariable(vart) {
+		valueVar := MakeVariable(ident.Name, CellContentsType(vart))
+		calls.AddCall(defaultValue, []*VariableT{valueVar}, nil)
+		calls.BuildNoOutputCall("cellSet", vart, valueVar)
+	} else {
+		calls.AddCall(defaultValue, []*VariableT{vart}, nil)
+	}
 }
 
 //----------------------------------------------------------------
@@ -214,16 +243,8 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 					for i, ident := range spec.Names {
 						if spec.Values != nil {
 							env.bindLocalVarToValue(ident, values[i], true, calls)
-							continue
-						}
-						vart := env.bindLocalVar(ident)
-						defaultValue := LookupPrimop("defaultValue")
-						if IsCellVariable(vart) {
-							valueVar := MakeVariable(ident.Name, CellContentsType(vart))
-							calls.AddCall(defaultValue, []*VariableT{valueVar}, nil)
-							calls.BuildNoOutputCall("cellSet", vart, valueVar)
 						} else {
-							calls.AddCall(defaultValue, []*VariableT{vart}, nil)
+							env.bindZeroVar(ident, calls)
 						}
 					}
 				}
@@ -297,7 +318,12 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 		lhs.write(after, calls)
 	case *ast.ReturnStmt:
 		var values []NodeT
-		if len(x.Results) != 1 {
+		if len(x.Results) == 0 && env.namedResults.Top() != nil {
+			// A bare return of named results returns their values.
+			for _, ident := range env.namedResults.Top() {
+				Push(&values, cpsIdent(ident, false, env, calls))
+			}
+		} else if len(x.Results) != 1 {
 			values = cpsArguments(x.Results, env, calls)
 		} else {
 			switch result := x.Results[0].(type) {
