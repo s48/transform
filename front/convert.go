@@ -964,6 +964,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		if typeAndValue.IsValue() && typeAndValue.Value != nil {
 			return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
 		}
+		if isQualifiedIdent(x, env) {
+			// A variable or function of another package.
+			return []NodeT{cpsIdent(x.Sel, false, env, calls)}
+		}
 		selection := env.typeInfo.Selections[x]
 		if selection != nil && selection.Kind() == types.FieldVal {
 			return []NodeT{cpsFieldLhs(x, env, calls).read(calls)}
@@ -1068,6 +1072,17 @@ func (env *envT) notePackageRef(vart *VariableT) {
 	if vart.HasFlag("package") && len(vart.Refs) == 0 && vart.Flags["primop"] == nil {
 		Push(&env.newPackageVars, vart)
 	}
+}
+
+// Whether 'x' is a qualified identifier, pkg.Name, which names something
+// in another package.
+func isQualifiedIdent(x *ast.SelectorExpr, env *envT) bool {
+	ident, isIdent := x.X.(*ast.Ident)
+	if !isIdent {
+		return false
+	}
+	_, isPackage := env.typeInfo.Uses[ident].(*types.PkgName)
+	return isPackage
 }
 
 func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
@@ -1305,8 +1320,13 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 				return cpsMethodExpr(x, selection, true, env), nil
 			}
 		}
-		// non-const import from another package
-		return MakeReferenceNode(env.lookupVar(x.Sel)), nil
+		// go/types records a selection for every selector expression
+		// other than a qualified identifier, pkg.Name, so this is one,
+		// naming a function or variable of another package.
+		if !isQualifiedIdent(x, env) {
+			panic(fmt.Sprintf("unrecognized called selector expression at %s", source(x.Pos())))
+		}
+		return cpsIdent(x.Sel, true, env, calls), nil
 	}
 	return cpsExpr(expr, env, calls)[0], nil
 }
@@ -1574,6 +1594,10 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		calls.SetLastSource(x.Lbrack)
 		return &PointerLhsT{readPrimop, "pointerSet", pointerVar, x.Lbrack, false}
 	case *ast.SelectorExpr:
+		if isQualifiedIdent(x, env) {
+			// A variable of another package.
+			return cpsLhs(x.Sel, false, env, calls)
+		}
 		return cpsFieldLhs(x, env, calls)
 	case *ast.StarExpr:
 		pointer := cpsExpr(x.X, env, calls)[0]

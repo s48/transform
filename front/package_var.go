@@ -44,10 +44,15 @@ type PackageVarT struct {
 	Value *LiteralNodeT
 }
 
-// The package variables, in source order, with their static values.
+// The package variables of the package being compiled, in source order,
+// with their static values.
 func (frontEnd *FrontEndT) PackageVars() []PackageVarT {
 	result := []PackageVarT{}
+	compiled := frontEnd.CompiledPackage().TypesPackage
 	for vart, value := range frontEnd.Values {
+		if vart.Flags["object"].(types.Object).Pkg() != compiled {
+			continue
+		}
 		packageVar := PackageVarT{Var: vart}
 		if value != nil {
 			typeAndValue := frontEnd.TypesInfo.Types[value]
@@ -73,48 +78,47 @@ func (frontEnd *FrontEndT) isStaticInit(init *types.Initializer) bool {
 	return typeAndValue.Value != nil || typeAndValue.IsNil()
 }
 
-// Makes the package initialization procedure, '(init)', which does the
-// initializations that are not static, imported packages' first, and
-// then calls the 'init' functions.  It is added to the package's
-// procedures, which ConvertFuncs converts.  Returns its variable, or
-// nil if there is nothing to do.
+// Makes the initialization procedure, '(init)', of the package being
+// compiled, which does the initializations that are not static and then
+// calls the 'init' functions.  It is added to the package's procedures,
+// which ConvertFuncs converts.  Returns its variable, or nil if there is
+// nothing to do.  (Imported packages are compiled separately, and their
+// initialization is not yet run.)
 func (frontEnd *FrontEndT) MakeInitProc() *VariableT {
 	pos := token.NoPos
 	stmts := []ast.Stmt{}
-	// Each package appears before its imports.
-	for _, pkg := range slices.Backward(frontEnd.Packages) {
-		for _, init := range pkg.InitOrder {
-			if frontEnd.isStaticInit(init) {
+	pkg := frontEnd.CompiledPackage()
+	for _, init := range pkg.InitOrder {
+		if frontEnd.isStaticInit(init) {
+			continue
+		}
+		lhs := []ast.Expr{}
+		for _, vart := range init.Lhs {
+			lhs = append(lhs, frontEnd.varIdents[vart])
+		}
+		if pos == token.NoPos {
+			pos = init.Rhs.Pos()
+		}
+		stmts = append(stmts, &ast.AssignStmt{
+			Lhs:    lhs,
+			TokPos: init.Rhs.Pos(),
+			Tok:    token.ASSIGN,
+			Rhs:    []ast.Expr{init.Rhs}})
+	}
+	for _, astFile := range pkg.AstFiles {
+		for _, decl := range astFile.Decls {
+			funcDecl, isFunc := decl.(*ast.FuncDecl)
+			if !isFunc || funcDecl.Recv != nil || funcDecl.Name.Name != "init" {
 				continue
 			}
-			lhs := []ast.Expr{}
-			for _, vart := range init.Lhs {
-				lhs = append(lhs, frontEnd.varIdents[vart])
-			}
 			if pos == token.NoPos {
-				pos = init.Rhs.Pos()
+				pos = funcDecl.Pos()
 			}
-			stmts = append(stmts, &ast.AssignStmt{
-				Lhs:    lhs,
-				TokPos: init.Rhs.Pos(),
-				Tok:    token.ASSIGN,
-				Rhs:    []ast.Expr{init.Rhs}})
-		}
-		for _, astFile := range pkg.AstFiles {
-			for _, decl := range astFile.Decls {
-				funcDecl, isFunc := decl.(*ast.FuncDecl)
-				if !isFunc || funcDecl.Recv != nil || funcDecl.Name.Name != "init" {
-					continue
-				}
-				if pos == token.NoPos {
-					pos = funcDecl.Pos()
-				}
-				// The call has no results.  The type is recorded for
-				// cpsCallExpr.
-				call := &ast.CallExpr{Fun: funcDecl.Name, Lparen: funcDecl.Name.End()}
-				frontEnd.TypesInfo.Types[call] = types.TypeAndValue{Type: types.NewTuple()}
-				stmts = append(stmts, &ast.ExprStmt{X: call})
-			}
+			// The call has no results.  The type is recorded for
+			// cpsCallExpr.
+			call := &ast.CallExpr{Fun: funcDecl.Name, Lparen: funcDecl.Name.End()}
+			frontEnd.TypesInfo.Types[call] = types.TypeAndValue{Type: types.NewTuple()}
+			stmts = append(stmts, &ast.ExprStmt{X: call})
 		}
 	}
 	if len(stmts) == 0 {
@@ -123,7 +127,7 @@ func (frontEnd *FrontEndT) MakeInitProc() *VariableT {
 	name := &ast.Ident{Name: "(init)", NamePos: pos}
 	signature := types.NewSignatureType(nil, nil, nil, nil, nil, false)
 	frontEnd.TypesInfo.Defs[name] =
-		types.NewFunc(pos, frontEnd.Packages[0].TypesPackage, name.Name, signature)
+		types.NewFunc(pos, pkg.TypesPackage, name.Name, signature)
 	decl := &ast.FuncDecl{
 		Name: name,
 		Type: &ast.FuncType{Func: pos, Params: &ast.FieldList{}},

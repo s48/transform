@@ -276,6 +276,12 @@ func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl) {
 		}
 	case *ast.FuncDecl:
 		vart := frontEnd.bindPackageIdent(decl.Name)
+		if decl.Recv != nil {
+			// The back end gives methods an entry point for method
+			// values, and does not give them closures.  This is known
+			// for methods in other packages, which are not converted.
+			vart.Flags["method"] = true
+		}
 		frontEnd.Funcs[vart] = decl
 	default:
 		panic(fmt.Sprintf("unrecognized top-level declaration %v", decl))
@@ -306,14 +312,43 @@ func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {
 	}
 	vart := MakeVariable(ident.Name, obj.Type(), ident.Pos())
 	vart.Flags["package"] = true
+	// The types.Object, from which the back end names its symbol.
+	vart.Flags["object"] = obj
 	frontEnd.Bindings[obj] = vart
 	return vart
+}
+
+// The package being compiled, the one loaded first.  The procedures and
+// variables of the packages that it imports are referred to, but they
+// are compiled separately.
+func (frontEnd *FrontEndT) CompiledPackage() *PackageT {
+	return frontEnd.Packages[0]
+}
+
+// Whether 'decl' is a function of the package being compiled.
+func (frontEnd *FrontEndT) isCompiled(decl *ast.FuncDecl) bool {
+	return frontEnd.TypesInfo.Defs[decl.Name].Pkg() == frontEnd.CompiledPackage().TypesPackage
+}
+
+// The variables of the functions of the package being compiled, in
+// source order, for compiling all of them, as for a package that is not
+// a program's main one.
+func (frontEnd *FrontEndT) CompiledFuncs() []*VariableT {
+	vars := []*VariableT{}
+	for vart, decl := range frontEnd.Funcs {
+		if frontEnd.isCompiled(decl) {
+			Push(&vars, vart)
+		}
+	}
+	slices.SortFunc(vars, func(x, y *VariableT) int { return int(x.Source) - int(y.Source) })
+	return vars
 }
 
 // ----------------------------------------------------------------
 
 // Converts the procedures in 'roots' and those they refer to, in that
-// order.
+// order, other than those in other packages, which are compiled
+// separately.
 func (frontEnd *FrontEndT) ConvertFuncs(
 	roots []*VariableT,
 	debug bool,
@@ -324,7 +359,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 	converted := NewSet[*VariableT]()
 	convertFunc := func(vart *VariableT) {
 		funcDecl := frontEnd.Funcs[vart]
-		if converted.Contains(vart) || funcDecl == nil {
+		if converted.Contains(vart) || funcDecl == nil || !frontEnd.isCompiled(funcDecl) {
 			return
 		}
 		converted.Add(vart)
@@ -339,8 +374,6 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 				recvType = pointer.Elem()
 			}
 			name = recvType.(*types.Named).Obj().Name() + "." + name
-			// The back end gives methods an entry point for method values.
-			vart.Flags["method"] = true
 		}
 		findNilTypes(funcDecl, env)
 		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
