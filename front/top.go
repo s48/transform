@@ -38,6 +38,8 @@ type FrontEndT struct {
 	builtinPackages []string
 	builtinDirs     SetT[string]
 	packageMap      map[string]*PackageT
+	// Packages that are loaded from other directories, by import path.
+	substitutes map[string]string
 
 	Bindings BindingsT
 	Funcs    map[*VariableT]*ast.FuncDecl
@@ -56,6 +58,7 @@ func MakeFrontEnd(builtinPackages []string, buildTags []string) *FrontEndT {
 		builtinPackages: builtinPackages,
 		builtinDirs:     NewSet[string](),
 		packageMap:      map[string]*PackageT{},
+		substitutes:     map[string]string{},
 		FileSet:         token.NewFileSet(),
 		Bindings:        BindingsT{},
 		Funcs:           map[*VariableT]*ast.FuncDecl{},
@@ -84,6 +87,18 @@ type PackageT struct {
 	InitOrder []*types.Initializer
 }
 
+// Makes 'importPath' load the package in 'directory' instead, such as
+// the compiler's own version of a standard package.  The substitute
+// package keeps the import path, so its declarations are named as the
+// original's are.  It must be called before any package is loaded.
+func (frontEnd *FrontEndT) AddSubstituteDirectory(importPath, directory string) {
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		panic(fmt.Sprintf("bad substitute directory '%s': %s", directory, err))
+	}
+	frontEnd.substitutes[importPath] = absolute
+}
+
 // Load a package for compilation, along with whatever it imports.
 
 func (frontEnd *FrontEndT) LoadPackage(sourceDir string) {
@@ -94,7 +109,13 @@ func (frontEnd *FrontEndT) LoadPackage(sourceDir string) {
 	if frontEnd.FindPackage(buildPkg.Name, buildPkg.Dir) != nil {
 		return
 	}
-	frontEnd.addPackage(getPackagePath(sourceDir), buildPkg)
+	packagePath := getPackagePath(sourceDir)
+	for importPath, dir := range frontEnd.substitutes {
+		if dir == buildPkg.Dir {
+			packagePath = importPath
+		}
+	}
+	frontEnd.addPackage(packagePath, buildPkg)
 	frontEnd.loadImports(buildPkg)
 }
 
@@ -149,6 +170,11 @@ func (frontEnd *FrontEndT) FindPackage(packagePath string, sourceDir string) *Pa
 // itself, if we have it.
 
 func (frontEnd *FrontEndT) findImportPackage(packagePath string, importDir string) (string, *PackageT) {
+	name := path.Base(packagePath)
+	substitute, isSubstitute := frontEnd.substitutes[packagePath]
+	if isSubstitute {
+		return substitute, frontEnd.packageMap[name+"#"+substitute]
+	}
 	importDir, _ = filepath.Abs(importDir)
 	context := build.Default
 	context.Dir = importDir
@@ -156,7 +182,6 @@ func (frontEnd *FrontEndT) findImportPackage(packagePath string, importDir strin
 	if err != nil {
 		panic(fmt.Sprintf("Could not find package '%s' imported from '%s'", packagePath, importDir))
 	}
-	name := path.Base(packagePath)
 	return dirPkg.Dir, frontEnd.packageMap[name+"#"+dirPkg.Dir]
 }
 

@@ -1236,14 +1236,27 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 // a named type, or an alias such as byte, is converted like its
 // underlying type, and the result has the target type.  string(b) and []byte(s), for a []byte b and a string
 // s, copy the bytes, with bytesToString and stringToBytes.  Converting a
-// string to another string type changes only its type.  Other
-// conversions are not supported.
+// string to another string type changes only its type.  T(nil) is the
+// nil of type T, which findNilTypes gives the 'nil'.  [N]T(s), for a
+// slice s, copies s's first N elements into a new array with
+// sliceToArray.  Other conversions are not supported.
 func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	target := env.typeInfo.Types[callExpr].Type
 	valueType := env.typeInfo.Types[callExpr.Args[0]].Type
 	unsupported := func() {
 		panic(fmt.Sprintf("conversion from %s to %s is not supported at %s",
 			valueType, target, source(callExpr.Pos())))
+	}
+	if env.typeInfo.Types[callExpr.Args[0]].IsNil() {
+		value := cpsArguments(callExpr.Args, env, calls)[0]
+		result := calls.BuildCall("let", "v", target, value)
+		return []NodeT{MakeReferenceNode(result)}
+	}
+	_, isArray := target.Underlying().(*types.Array)
+	_, isSlice := valueType.Underlying().(*types.Slice)
+	if isArray && isSlice {
+		value := cpsArguments(callExpr.Args, env, calls)[0]
+		return makeExprCall("sliceToArray", callExpr.Lparen, callExpr, env, calls, value)
 	}
 	if isStringType(target) || isStringType(valueType) {
 		value := cpsArguments(callExpr.Args, env, calls)[0]
