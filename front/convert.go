@@ -341,6 +341,15 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 	case *ast.LabeledStmt:
 		cpsStmt(x.Stmt, env, calls)
 	case *ast.ExprStmt:
+		if isPanicCall(x.X, env) {
+			// panic(v) does not return, so, like a return, it ends
+			// the block.  A function may end with one instead of a
+			// return.
+			arg := cpsArguments(x.X.(*ast.CallExpr).Args, env, calls)[0]
+			calls.BuildFinalCall("panic", 0, arg)
+			calls.SetLastSource(x.X.Pos())
+			return
+		}
 		results := cpsExpr(x.X, env, calls)
 		EraseAll(results)
 	case *ast.BranchStmt:
@@ -666,8 +675,12 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 	body(env, bodyCalls)
 	env.breakVars.Pop()
 	env.continueVars.Pop()
-	bodyCalls.BuildFinalCall("jump", 0, continueVar)
-	calls.SetLastSource(position)
+	// The body may already end with a jump of its own, as it does if
+	// its last statement is a break, continue, return or panic.
+	if !bodyCalls.HasFinal() {
+		bodyCalls.BuildFinalCall("jump", 0, continueVar)
+		calls.SetLastSource(position)
+	}
 	if cond == nil {
 		AttachNext(topLambda, bodyCalls.First)
 	} else {
@@ -1296,6 +1309,20 @@ func isByteSlice(typ types.Type) bool {
 	return isBasic && elem.Kind() == types.Byte
 }
 
+// Whether 'expr' is a call to the builtin panic.
+func isPanicCall(expr ast.Expr, env *envT) bool {
+	call, isCall := ast.Unparen(expr).(*ast.CallExpr)
+	if !isCall {
+		return false
+	}
+	ident, isIdent := ast.Unparen(call.Fun).(*ast.Ident)
+	if !isIdent {
+		return false
+	}
+	builtin, isBuiltin := env.typeInfo.Uses[ident].(*types.Builtin)
+	return isBuiltin && builtin.Name() == "panic"
+}
+
 // If this is a call to the builtin len or cap on an array or a pointer
 // to an array, returns the array's length.
 func arrayLength(callExpr *ast.CallExpr, env *envT) (int64, bool) {
@@ -1378,6 +1405,9 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 // embedded in it.  The method is a procedure whose first argument is
 // the receiver, which is returned along with the procedure.
 func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, NodeT) {
+	if IsErrorType(env.typeInfo.Types[x.X].Type) {
+		return cpsErrorMethodCall(x, selection, env, calls)
+	}
 	method := selection.Obj().(*types.Func)
 	vart := env.lookupObj(method.Origin())
 	if vart == nil {

@@ -202,7 +202,8 @@ func setElementNilTypes(
 	}
 }
 
-// The value of a 'nil' of type 'typ' is the type's zero value.
+// The value of a 'nil' of type 'typ' is the type's zero value.  The
+// only interface type allowed is Go's built-in error (see error.go).
 func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) NodeT {
 	typ := env.nilTypes[ident]
 	if typ == nil {
@@ -210,6 +211,9 @@ func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) NodeT {
 	}
 	switch typ.Underlying().(type) {
 	case *types.Pointer, *types.Slice, *types.Signature:
+		return makeExprTypeCall("defaultValue", ident.Pos(), typ, env, calls)[0]
+	}
+	if IsErrorType(typ) {
 		return makeExprTypeCall("defaultValue", ident.Pos(), typ, env, calls)[0]
 	}
 	panic("nil of type " + typ.String() + " is not supported at " + source(ident.Pos()))

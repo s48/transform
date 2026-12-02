@@ -300,6 +300,7 @@ func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl) {
 			panic(fmt.Sprintf("have unhandled ast.GenDecl '%v'", decl.Tok))
 		}
 	case *ast.FuncDecl:
+		frontEnd.checkErrorMethod(decl)
 		vart := frontEnd.bindPackageIdent(decl.Name)
 		if decl.Recv != nil {
 			// The back end gives methods an entry point for method
