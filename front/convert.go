@@ -750,12 +750,9 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	switch rangeType := rangeType.Underlying().(type) {
 	case *types.Slice:
 		// The range expression is evaluated once, so a value variable
-		// gets the elements of a copy of the slice, which assigning to
-		// the slice in the loop does not change.  The length is only
-		// read once.
-		if valueLhs != nil {
-			rangeVal = freshAggregateCopy(rangeVal, rangeType, calls)
-		}
+		// gets the elements of the slice as it was then, which
+		// assigning to the slice in the loop does not change, as it
+		// replaces the slice's record.  The length is only read once.
 		rangeLimit = MakeReferenceNode(calls.BuildCall("len", "len", types.Typ[types.Int], rangeVal))
 		indexPrimop = "sliceIndex"
 	case *types.Array:
@@ -909,9 +906,16 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			literal, isLiteral := operand.(*ast.CompositeLit)
 			if isLiteral {
 				// &T{...} is a pointer to a new T.  The literal is newly
-				// made each time it is evaluated, and its value is its
-				// data.
+				// made each time it is evaluated, and an aggregate's
+				// value is its data.  A slice's value is a pointer to
+				// its record, not a location, so it is put in a new cell.
 				value := cpsCompositeLit(literal, env, calls)[0]
+				if !isAggregateType(operandType) {
+					cell := calls.BuildCall("makeCell", "v", types.NewPointer(operandType))
+					calls.SetLastSource(x.OpPos)
+					calls.BuildNoOutputCall("cellSet", cell, value)
+					return []NodeT{MakeReferenceNode(cell)}
+				}
 				pointerVar := calls.BuildCall("aggregateToPointer", "v",
 					types.NewPointer(operandType), value)
 				calls.SetLastSource(x.OpPos)
@@ -1813,12 +1817,15 @@ func (lhs *PointerLhsT) write(value NodeT, calls *CallsT) {
 	calls.BuildNoOutputCall(lhs.writePrimop, lhs.pointer, value)
 }
 
-// Arrays, structs, slices, and strings.  A slice is a record of a
-// pointer to its data, its length, and its capacity, and a string is a
-// record of a pointer to its bytes and its length.
+// Arrays, structs, and strings.  A string is a record of a pointer to
+// its bytes and its length.  A slice is not an aggregate: its value is
+// a pointer to a record of a pointer to its data, its length, and its
+// capacity, which is never changed once made, so a slice is never
+// copied.  Assigning to a slice replaces the pointer, as for any other
+// value that is not an aggregate.
 func isAggregateType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
-	case *types.Array, *types.Struct, *types.Slice:
+	case *types.Array, *types.Struct:
 		return true
 	}
 	return isStringType(typ)
