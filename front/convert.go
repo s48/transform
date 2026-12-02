@@ -1817,18 +1817,19 @@ func (lhs *PointerLhsT) write(value NodeT, calls *CallsT) {
 	calls.BuildNoOutputCall(lhs.writePrimop, lhs.pointer, value)
 }
 
-// Arrays, structs, and strings.  A string is a record of a pointer to
-// its bytes and its length.  A slice is not an aggregate: its value is
-// a pointer to a record of a pointer to its data, its length, and its
-// capacity, which is never changed once made, so a slice is never
-// copied.  Assigning to a slice replaces the pointer, as for any other
-// value that is not an aggregate.
+// Arrays and structs.  Slices and strings are not aggregates: a
+// slice's value is a pointer to a record of a pointer to its data, its
+// length, and its capacity, and a string's is a pointer to a record of
+// a pointer to its bytes and its length.  The records are never
+// changed once made, so slices and strings are never copied.  Assigning
+// to one replaces the pointer, as for any other value that is not an
+// aggregate.
 func isAggregateType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
 	case *types.Array, *types.Struct:
 		return true
 	}
-	return isStringType(typ)
+	return false
 }
 
 // If 'typ' is an aggregate type, returns a copy of 'value' in a new
