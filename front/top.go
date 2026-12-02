@@ -117,6 +117,8 @@ func (frontEnd *FrontEndT) LoadPackage(sourceDir string) {
 	}
 	frontEnd.addPackage(packagePath, buildPkg)
 	frontEnd.loadImports(buildPkg)
+	// addPackage puts each package after all of its imports.
+	slices.Reverse(frontEnd.Packages)
 }
 
 func getPackagePath(directory string) string {
@@ -144,8 +146,10 @@ func (frontEnd *FrontEndT) addPackage(pkgPath string, buildPkg *build.Package) {
 		frontEnd.BuiltinPackages = append(frontEnd.BuiltinPackages, pkg)
 		frontEnd.builtinDirs.Add(buildPkg.Dir)
 	} else {
-		frontEnd.Packages = append(frontEnd.Packages, pkg)
+		// The imports are added first, so that the package comes after
+		// all of them.
 		frontEnd.loadImports(buildPkg)
+		frontEnd.Packages = append(frontEnd.Packages, pkg)
 	}
 }
 
