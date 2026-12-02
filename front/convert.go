@@ -277,7 +277,8 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			rhs := cpsExpr(x.Rhs[0], env, calls)[0]
 			lhs := cpsLhs(x.Lhs[0], false, env, calls)
 			before := lhs.read(calls)
-			after := makeExprCall(opAssignPrimops[x.Tok], x.TokPos, x.Lhs[0], env, calls, before, rhs)[0]
+			primop := binaryPrimop(opAssignPrimops[x.Tok], env.typeInfo.Types[x.Lhs[0]].Type)
+			after := makeExprCall(primop, x.TokPos, x.Lhs[0], env, calls, before, rhs)[0]
 			lhs.write(after, calls)
 		default:
 			panic(fmt.Sprintf("assignment op not handled %s", x.Tok.String()))
@@ -374,6 +375,17 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 	default:
 		panic(fmt.Sprintf("unrecognized statement %T", astNode))
 	}
+}
+
+// The primop for the binary operator 'op' on operands of type
+// 'operandType': that named by the operator, except for + on strings,
+// which is concatStrings.  (The type checker folds + on constant
+// strings.)
+func binaryPrimop(op string, operandType types.Type) string {
+	if op == "+" && isStringType(operandType) {
+		return "concatStrings"
+	}
+	return op
 }
 
 var opAssignPrimops = map[token.Token]string{
@@ -949,7 +961,8 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				return results
 			}
 			inputs := cpsArguments([]ast.Expr{x.X, x.Y}, env, calls)
-			return makeExprCall(x.Op.String(), x.OpPos, x, env, calls, inputs...)
+			primop := binaryPrimop(x.Op.String(), env.typeInfo.Types[x.X].Type)
+			return makeExprCall(primop, x.OpPos, x, env, calls, inputs...)
 		}
 	case *ast.IndexExpr:
 		return []NodeT{cpsLhs(x, false, env, calls).read(calls)}
