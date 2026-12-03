@@ -220,7 +220,8 @@ func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) valueT {
 }
 
 // x == nil or x != nil, for a slice x, compares the slice's data
-// pointer with nil.
+// pointer, slicePointer(x, 0), with nil.  slicePointer takes all of the
+// slice's parts.
 func cpsSliceNilComparison(x *ast.BinaryExpr, env *envT, calls *CallsT) ([]valueT, bool) {
 	if x.Op != token.EQL && x.Op != token.NEQ {
 		return nil, false
@@ -235,10 +236,10 @@ func cpsSliceNilComparison(x *ast.BinaryExpr, env *envT, calls *CallsT) ([]value
 	if !isSlice {
 		return nil, false
 	}
-	value := cpsArguments([]ast.Expr{slice}, env, calls)[0].single()
+	value := cpsArguments([]ast.Expr{slice}, env, calls)[0]
 	pointerType := types.NewPointer(sliceType.Elem())
 	zero := MakeLiteral(big.NewInt(0), types.Typ[types.Int])
-	data := makeExprTypeCall("slicePointer", x.OpPos, pointerType, env, calls, value, zero)[0].single()
+	data := makeExprTypeCall("slicePointer", x.OpPos, pointerType, env, calls, append(value, zero)...)[0].single()
 	null := makeExprTypeCall("defaultValue", x.OpPos, pointerType, env, calls)[0].single()
 	return makeExprCall(x.Op.String(), x.OpPos, x, env, calls, data, null), true
 }

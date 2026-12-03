@@ -291,12 +291,17 @@ func SimplifyMakeCell(call *CallNodeT) {
 		case "cellSet":
 			if ref.Index() != 0 {
 				return // used as a value, nothing we can do
+			} else if len(call.Inputs) != 2 {
+				return // a value with several parts, which stays in the cell
 			} else if cellSetCall == nil {
 				cellSetCall = call
 			} else {
 				return // set two or more times, nothing we can do
 			}
 		case "cellRef":
+			if len(call.Outputs) != 1 {
+				return // a value with several parts, which stays in the cell
+			}
 			refCalls = append(refCalls, call)
 		default:
 			// The cell escapes somehow, so we need to leave it in place.

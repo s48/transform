@@ -44,6 +44,9 @@ type envT struct {
 	bindings map[types.Object][]*VariableT
 	// The parts of a value of a type (see FrontEndT.parts).
 	parts func(types.Type) []types.Type
+	// The local variables whose addresses are taken and whose types
+	// have several parts (see findAddressTaken).
+	addressTaken util.SetT[types.Object]
 	// For adding 'makeCell' calls at the beginning.
 	currentBlock util.StackT[*CallsT]
 
@@ -123,15 +126,43 @@ func (env *envT) partsTuple(tuple *types.Tuple) *types.Tuple {
 }
 
 // Binds 'ident', which is declared in the source, to new variables, one
-// for each part of its type.
+// for each part of its type, or, if its address is taken, to one for
+// all of it (see findAddressTaken).
 func (env *envT) bindIdent(ident *ast.Ident) []*VariableT {
 	obj := env.typeInfo.ObjectOf(ident)
 	if obj == nil {
 		panic("no type object for identifier '" + ident.Name + "'")
 	}
-	vars := env.makePartVars(ident.Name, obj.Type(), ident.Pos())
+	var vars []*VariableT
+	if env.addressTaken.Contains(obj) {
+		vars = []*VariableT{MakeVariable(ident.Name, obj.Type(), ident.Pos())}
+	} else {
+		vars = env.makePartVars(ident.Name, obj.Type(), ident.Pos())
+	}
 	env.bindings[obj] = vars
 	return vars
+}
+
+// Finds the local variables in 'decl' whose addresses are taken, as by
+// '&x', and whose types have several parts.  Such a variable is not
+// split into its parts: it has one cell, which holds all of them, so
+// that its address is the cell's.
+func findAddressTaken(decl *ast.FuncDecl, env *envT) {
+	ast.Inspect(decl, func(node ast.Node) bool {
+		unary, isUnary := node.(*ast.UnaryExpr)
+		if !isUnary || unary.Op != token.AND {
+			return true
+		}
+		ident, isIdent := ast.Unparen(unary.X).(*ast.Ident)
+		if !isIdent {
+			return true
+		}
+		obj := env.typeInfo.Uses[ident]
+		if obj != nil && 1 < len(env.parts(obj.Type())) {
+			env.addressTaken.Add(obj)
+		}
+		return true
+	})
 }
 
 // 'break' with a label means to jump to the statement after the labeled for/switch/select
@@ -157,6 +188,7 @@ func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT, parts func(types.Type)
 		nilTypes:         map[*ast.Ident]types.Type{},
 		bindings:         map[types.Object][]*VariableT{},
 		parts:            parts,
+		addressTaken:     util.NewSet[types.Object](),
 		continueBindings: BindingsT{},
 		breakBindings:    BindingsT{}}
 }
@@ -180,6 +212,11 @@ func (env *envT) bindLocalVar(ident *ast.Ident) []*VariableT {
 // 'copyValue' is true an aggregate value is copied.
 func (env *envT) bindLocalVarToValue(ident *ast.Ident, value valueT, copyValue bool, calls *CallsT) {
 	vars := env.bindLocalVar(ident)
+	if len(vars) != len(value) {
+		// One cell holds all of the parts (see findAddressTaken).
+		calls.BuildNoOutputCall("cellSet", append([]any{vars[0]}, anyNodes(value)...)...)
+		return
+	}
 	for i, vart := range vars {
 		part := value[i]
 		if IsCellVariable(vart) {
@@ -299,9 +336,9 @@ func (env *envT) bindZeroVar(ident *ast.Ident, calls *CallsT) {
 	defaultValue := LookupPrimop("defaultValue")
 	for _, vart := range vars {
 		if IsCellVariable(vart) {
-			valueVar := MakeVariable(ident.Name, CellContentsType(vart))
-			calls.AddCall(defaultValue, []*VariableT{valueVar}, nil)
-			calls.BuildNoOutputCall("cellSet", vart, valueVar)
+			valueVars := env.makePartVars(ident.Name, CellContentsType(vart))
+			calls.AddCall(defaultValue, valueVars, nil)
+			calls.BuildNoOutputCall("cellSet", append([]any{vart}, anyNodes(references(valueVars))...)...)
 		} else {
 			calls.AddCall(defaultValue, []*VariableT{vart}, nil)
 		}
@@ -815,7 +852,8 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 // We don't currently do this.
 
 func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
-	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0].single()
+	// The parts of the value ranged over.
+	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0]
 	var keyLhs LhsT
 	var valueLhs LhsT
 	if rangeStmt.Tok == token.ILLEGAL {
@@ -831,26 +869,30 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 		}
 	}
 	// The loop runs from 0 to rangeLimit, and the values are from
-	// indexPrimop(rangeVal, key).  Ranging over an integer has no values.
-	rangeLimit := rangeVal
+	// indexPrimop(rangeVal..., key).  Ranging over an integer has no
+	// values.
+	var rangeLimit NodeT
 	indexPrimop := ""
 	rangeType := env.typeInfo.Types[rangeStmt.X].Type
 	_, isArrayPointer := arrayPointerElem(rangeType)
-	rangeVal, rangeType = derefArrayPointer(rangeVal, rangeType, calls)
+	if len(rangeVal) == 1 {
+		rangeVal[0], rangeType = derefArrayPointer(rangeVal[0], rangeType, calls)
+		rangeLimit = rangeVal[0]
+	}
 	switch rangeType := rangeType.Underlying().(type) {
 	case *types.Slice:
 		// The range expression is evaluated once, so a value variable
 		// gets the elements of the slice as it was then, which
 		// assigning to the slice in the loop does not change, as it
-		// replaces the slice's record.  The length is only read once.
-		rangeLimit = MakeReferenceNode(calls.BuildCall("len", "len", types.Typ[types.Int], rangeVal))
+		// replaces the slice's parts.  The length is only read once.
+		rangeLimit = MakeReferenceNode(calls.BuildCall("len", "len", types.Typ[types.Int], anyNodes(rangeVal)...))
 		indexPrimop = "sliceIndex"
 	case *types.Array:
 		// The range expression is evaluated once, so a value variable
 		// gets the elements of a copy of the array.  An array pointed
 		// to is not copied.
 		if valueLhs != nil && !isArrayPointer {
-			rangeVal = freshAggregateCopy(rangeVal, rangeType, calls)
+			rangeVal = valueT{freshAggregateCopy(rangeVal.single(), rangeType, calls)}
 		}
 		rangeLimit = MakeLiteral(big.NewInt(rangeType.Len()), types.Typ[types.Int])
 		indexPrimop = "arrayIndex"
@@ -865,11 +907,13 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 			valueType := valueLhs.valueType()
 			if isAggregateType(valueType) {
 				valueVar := MakeVariable("v", valueType)
-				calls.BuildVarCall(indexPrimop, valueVar, CopyNodeTree(rangeVal), keyLhs.read(calls).single())
+				inputs := append(Map(CopyNodeTree, rangeVal), keyLhs.read(calls).single())
+				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{valueVar}, inputs...)
 				valueLhs.write(valueT{MakeReferenceNode(valueVar)}, calls)
 			} else {
 				pointerVar := MakeVariable("v", types.NewPointer(valueType))
-				calls.BuildVarCall(indexPrimop, pointerVar, CopyNodeTree(rangeVal), keyLhs.read(calls).single())
+				inputs := append(Map(CopyNodeTree, rangeVal), keyLhs.read(calls).single())
+				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar}, inputs...)
 				// calls.SetLastSource(x.Lbrack)
 				valueVars := env.makePartVars("v", valueType)
 				calls.AddPrimopVarsCall("pointerRef", valueVars, MakeReferenceNode(pointerVar))
@@ -891,7 +935,7 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, rangeStmt.For, env, calls)
 	if indexPrimop == "arrayIndex" {
 		// The limit is a literal, so the loop has only used copies.
-		Erase(rangeVal)
+		EraseAll(rangeVal)
 	}
 }
 
@@ -1068,10 +1112,15 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 		// The type of the expression is the type expression.
 		return []valueT{{MakeLiteral(nil, env.typeInfo.Types[x].Type)}}
 	case *ast.SliceExpr:
-		// slice(x, low, high, max), with the defaults filled in.  The
-		// back end checks the bounds.
-		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
-		value, valueType := derefArrayPointer(value, env.typeInfo.Types[x.X].Type, calls)
+		// slice(x, low, high, max), with the defaults filled in, where x
+		// is all of the parts of the value being sliced.  The back end
+		// checks the bounds.
+		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+		valueType := env.typeInfo.Types[x.X].Type
+		if len(value) == 1 {
+			value[0], valueType = derefArrayPointer(value[0], valueType, calls)
+		}
+		copies := func() []NodeT { return Map(CopyNodeTree, value) }
 		intType := types.Typ[types.Int]
 		var length, capacity func() NodeT
 		switch valueType := valueType.Underlying().(type) {
@@ -1080,10 +1129,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 			capacity = length
 		case *types.Slice:
 			length = func() NodeT {
-				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0].single()
+				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, copies()...)[0].single()
 			}
 			capacity = func() NodeT {
-				return makeExprTypeCall("cap", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0].single()
+				return makeExprTypeCall("cap", x.Rbrack, intType, env, calls, copies()...)[0].single()
 			}
 		case *types.Basic:
 			// A string has no capacity, and no 'max' (s[i:j:k] is not
@@ -1092,7 +1141,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 				panic(fmt.Sprintf("slicing a %s is not supported at %s", valueType, source(x.Pos())))
 			}
 			length = func() NodeT {
-				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0].single()
+				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, copies()...)[0].single()
 			}
 			capacity = length
 		default:
@@ -1107,7 +1156,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 		low := bound(x.Low, func() NodeT { return MakeLiteral(big.NewInt(0), intType) })
 		high := bound(x.High, length)
 		max := bound(x.Max, capacity)
-		return makeExprCall("slice", x.Lbrack, x, env, calls, value, low, high, max)
+		return makeExprCall("slice", x.Lbrack, x, env, calls, append(value, low, high, max)...)
 	case *ast.FuncLit: // .Type *FuncType   .Body *BlockStmt
 		return []valueT{{CpsFunc("@", nil, x.Type, x.Body, env.typeInfo.Types[x].Type, env)}}
 	case *ast.SelectorExpr:
@@ -1271,18 +1320,24 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) valueT 
 		vart.Flags["primop"] = primop
 		vars = []*VariableT{vart}
 	}
-	value := make(valueT, len(vars))
-	for i, vart := range vars {
+	// A cell may hold several parts (see findAddressTaken), so the
+	// number of nodes isn't known in advance.
+	value := valueT{}
+	for _, vart := range vars {
 		env.notePackageRef(vart)
 		if vart.HasFlag("packageVar") {
 			return packageVarLhs(env, vart, ident.Pos(), calls).read(calls)
 		} else if vart.HasFlag("package") {
 			// A 'func' is referred to directly, whether or not it is being
 			// called.
+			value = append(value, MakeReferenceNode(vart))
 		} else if IsCellVariable(vart) {
-			vart = calls.BuildCall("cellRef", vart.Name, CellContentsType(vart), vart)
+			contents := env.makePartVars(vart.Name, CellContentsType(vart))
+			calls.AddPrimopVarsCall("cellRef", contents, MakeReferenceNode(vart))
+			value = append(value, references(contents)...)
+		} else {
+			value = append(value, MakeReferenceNode(vart))
 		}
-		value[i] = MakeReferenceNode(vart)
 	}
 	return value
 }
@@ -1771,10 +1826,13 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		}
 		return &partsLhsT{parts, env.typeInfo.ObjectOf(x).Type()}
 	case *ast.IndexExpr:
+		// The indexed value's parts, followed by the index.
 		args := cpsArguments([]ast.Expr{x.X, x.Index}, env, calls)
-		values := []NodeT{args[0].single(), args[1].single()}
-		var xType types.Type
-		values[0], xType = derefArrayPointer(values[0], env.typeInfo.Types[x.X].Type, calls)
+		xValue := args[0]
+		xType := env.typeInfo.Types[x.X].Type
+		if len(xValue) == 1 {
+			xValue[0], xType = derefArrayPointer(xValue[0], xType, calls)
+		}
 		var indexPrimop string
 		var elemType types.Type
 		switch xType := xType.Underlying().(type) {
@@ -1806,7 +1864,7 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 			pointerType = elemType
 		}
 		pointerVar := MakeVariable("v", pointerType)
-		calls.BuildVarCall(indexPrimop, pointerVar, values[0], values[1])
+		calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar}, append(xValue, args[1].single())...)
 		calls.SetLastSource(x.Lbrack)
 		return &PointerLhsT{env, readPrimop, "pointerSet", pointerVar, x.Lbrack, false}
 	case *ast.SelectorExpr:
@@ -1984,13 +2042,11 @@ func (lhs *PointerLhsT) write(value valueT, calls *CallsT) {
 	calls.BuildNoOutputCall(lhs.writePrimop, append([]any{lhs.pointer}, anyNodes(value)...)...)
 }
 
-// Arrays and structs.  Slices and strings are not aggregates: a
-// slice's value is a pointer to a record of a pointer to its data, its
-// length, and its capacity, and a string's is a pointer to a record of
-// a pointer to its bytes and its length.  The records are never
-// changed once made, so slices and strings are never copied.  Assigning
-// to one replaces the pointer, as for any other value that is not an
-// aggregate.
+// Arrays and structs.  Slices and strings are not aggregates: a slice
+// is its parts (see FrontEndT.parts), and a string's value is a pointer
+// to a record of a pointer to its bytes and its length, which is never
+// changed once made, so strings are never copied.  Assigning to either
+// replaces its value, as for any other value that is not an aggregate.
 func isAggregateType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
 	case *types.Array, *types.Struct:

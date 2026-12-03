@@ -443,6 +443,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			name = recvType.(*types.Named).Obj().Name() + "." + name
 		}
 		findNilTypes(funcDecl, env)
+		findAddressTaken(funcDecl, env)
 		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
 		// Only top-level procedures can be checked, as nested ones may
 		// have free variables.

@@ -97,6 +97,9 @@ func findCellVars(
 	varSetBlocks map[*VariableT][]*cellBlockT,
 	varRefCounts map[*VariableT]int,
 ) {
+	// A cell that holds a value with several parts, which cellSet and
+	// cellRef set and get all together, stays a cell: its references
+	// are not counted, so it is taken to escape.
 	call := block.start
 	for {
 		switch call.Primop.Name() {
@@ -105,7 +108,7 @@ func findCellVars(
 		case "cellSet":
 			cellVar := call.Inputs[0].(*ReferenceNodeT).Variable
 			count, found := varRefCounts[cellVar]
-			if found {
+			if found && len(call.Inputs) == 2 {
 				varRefCounts[cellVar] = count + 1
 				if !block.written.Contains(cellVar) {
 					block.written.Add(cellVar)
@@ -115,7 +118,7 @@ func findCellVars(
 		case "cellRef":
 			cellVar := call.Inputs[0].(*ReferenceNodeT).Variable
 			count, found := varRefCounts[cellVar]
-			if found {
+			if found && len(call.Outputs) == 1 {
 				varRefCounts[cellVar] = count + 1
 				if !block.written.Contains(cellVar) {
 					block.read.Add(cellVar)
