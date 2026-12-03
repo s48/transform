@@ -197,7 +197,7 @@ func substituteLetrec(vart *VariableT, val *CallNodeT) bool {
 		return true
 	} else if len(vart.Refs) == 1 {
 		val.SetFlag(1)
-		caller := markedAncestor(vart.Refs[0])
+		caller := MarkedAncestor(vart.Refs[0])
 		val.SetFlag(0)
 		DetachInput(val)
 		if caller == val {
@@ -253,7 +253,7 @@ func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 		return false
 	}
 	RemoveUnusedOutputs(lambda)
-	for _, ref := range lambdaBinding(lambda).Refs {
+	for _, ref := range LambdaBinding(lambda).Refs {
 		call := ref.parent
 		for _, i := range unused {
 			Erase(DetachInput(call.Inputs[i+1]))

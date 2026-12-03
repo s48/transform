@@ -17,15 +17,16 @@ import (
 // still references from nested procedures.
 //
 // The values followed are the objects made by 'new' and the parameters
-// of the package's procedures, each with a valueLinkT.  A value escapes
-// if any of the references to it:
+// of the known procedures, each with a valueLinkT.  The known procedures
+// are the package's procedures and the procedures nested in them that
+// are bound by let or letrec.  A value escapes if any of the references
+// to it:
 //   - is returned;
 //   - is in a nested procedure, found by going up from the reference
 //     to the first procedure lambda, which is not the one that the value
 //     is made in or is a parameter of;
-//   - is passed to a procedure that isn't one of the package's, unless
-//     it is one of a package compiled earlier, whose parameter doesn't
-//     escape;
+//   - is passed to a procedure that isn't known, unless it is one of a
+//     package compiled earlier, whose parameter doesn't escape;
 //   - is passed to a jump, which goes to a lambda's parameter;
 //   - is kept by a primop, which includes being stored in an object,
 //     or is used by a primop that doesn't say how it uses it (see
@@ -40,13 +41,13 @@ import (
 // array (see StoresInInputT).  The value is then added to the sources of
 // the new object, and its use count goes up, as for a parameter, below.
 //
-// A value passed to a parameter of one of the package's procedures is
-// added to the parameter's sources, and its use count goes up.  The
-// references to the parameter are then checked in the same way.  Once
-// they all have been, a value that doesn't escape, and has a use count
-// of zero, can be in the frame, or, for a parameter, doesn't let the
-// values passed to it escape: the use counts of its sources go down,
-// which may let them be in the frame, or not escape, in turn.
+// A value passed to a parameter of a known procedure is added to the
+// parameter's sources, and its use count goes up.  The references to
+// the parameter are then checked in the same way.  Once they all have
+// been, a value that doesn't escape, and has a use count of zero, can be
+// in the frame, or, for a parameter, doesn't let the values passed to it
+// escape: the use counts of its sources go down, which may let them be
+// in the frame, or not escape, in turn.
 // Parameters of procedures that call each other, directly or not, never
 // get to zero.
 // Which of each procedure's parameters escape is recorded on its
@@ -105,7 +106,7 @@ type valueLinkT struct {
 }
 
 type escapeAnalysisT struct {
-	// The package's procedures, by their variables.
+	// The known procedures, by their variables.
 	procs map[*cps.VariableT]*cps.CallNodeT
 	// The values: the objects made by 'new', in the order found, and by
 	// their output variables, and the parameters.
@@ -132,6 +133,16 @@ func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
 	}
 	for i, vart := range vars {
 		analysis.procs[vart] = procs[i]
+		procs[i].SetFlag(1)
+	}
+	for lambda := range cps.Lambdas {
+		if lambda.CallType == cps.ProcLambda {
+			vart := cps.LambdaBinding(lambda)
+			if vart != nil {
+				analysis.procs[vart] = lambda
+				lambda.SetFlag(1)
+			}
+		}
 	}
 	// All of the objects are found first, as they may be stored in
 	// each other.
@@ -187,6 +198,9 @@ func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
 	}
 	if debug {
 		analysis.print(vars, procs)
+	}
+	for _, proc := range analysis.procs {
+		proc.SetFlag(0)
 	}
 }
 
@@ -292,10 +306,10 @@ func (analysis *escapeAnalysisT) checkReference(ref *cps.ReferenceNodeT, link *v
 }
 
 // The value of 'link' is input 'index' of 'call', a procCall.  If it is
-// an argument to one of the package's procedures, it is added to the
-// sources of the parameter, whose references are checked if they
-// haven't been already.  If it is an argument to a procedure of a
-// package compiled earlier, it escapes only if the parameter does.
+// an argument to a known procedure, it is added to the sources of the
+// parameter, whose references are checked if they haven't been already.
+// If it is an argument to a procedure of a package compiled earlier, it
+// escapes only if the parameter does.
 // Returns why it escapes, or "".
 func (analysis *escapeAnalysisT) passParam(call *cps.CallNodeT, index int, link *valueLinkT) string {
 	if index == 0 {
@@ -362,23 +376,52 @@ func procOf(call *cps.CallNodeT) *cps.CallNodeT {
 	return call
 }
 
-// Prints, for each procedure, its parameters that values are passed to,
-// and the objects made in it, and whether each escapes.
+// Prints, for each package procedure, and each known procedure nested in
+// it, its parameters that values are passed to, and the objects made in
+// it, and whether each escapes.
 func (analysis *escapeAnalysisT) print(vars []*cps.VariableT, procs []*cps.CallNodeT) {
 	for i, proc := range procs {
-		fmt.Printf("%s escapes:\n", vars[i].Name)
-		for _, param := range proc.Outputs[1:] {
-			link := analysis.params[param]
-			if link != nil {
-				fmt.Printf("  parameter %s: %s\n", param.Name, analysis.where(link, "safe"))
+		analysis.printProc(vars[i].Name, proc)
+		analysis.printNested(proc)
+	}
+}
+
+// Prints the known procedures nested in 'call', in the order that they
+// are found going down from it.
+func (analysis *escapeAnalysisT) printNested(call *cps.CallNodeT) {
+	for _, input := range call.Inputs {
+		if cps.IsCallNode(input) {
+			lambda := input.(*cps.CallNodeT)
+			if lambda.CallType == cps.ProcLambda {
+				vart := cps.LambdaBinding(lambda)
+				if vart != nil {
+					analysis.printProc(fmt.Sprintf("%s_%d", vart.Name, vart.Id), lambda)
+				}
 			}
+			analysis.printNested(lambda)
 		}
-		for _, link := range analysis.objects {
-			if topProc(link.source) == proc {
-				output := link.source.Outputs[0]
-				fmt.Printf("  %s_%d %s: %s\n", output.Name, output.Id,
-					cps.TheFileSet.Position(link.source.Source()), analysis.where(link, "frame"))
-			}
+	}
+	for _, next := range call.Next {
+		analysis.printNested(next)
+	}
+}
+
+// Prints the parameters of the procedure 'proc', called 'name', that
+// values are passed to, and the objects made in it, and whether each
+// escapes.
+func (analysis *escapeAnalysisT) printProc(name string, proc *cps.CallNodeT) {
+	fmt.Printf("%s escapes:\n", name)
+	for _, param := range proc.Outputs[1:] {
+		link := analysis.params[param]
+		if link != nil {
+			fmt.Printf("  parameter %s: %s\n", param.Name, analysis.where(link, "safe"))
+		}
+	}
+	for _, link := range analysis.objects {
+		if cps.MarkedAncestor(link.source) == proc {
+			output := link.source.Outputs[0]
+			fmt.Printf("  %s_%d %s: %s\n", output.Name, output.Id,
+				cps.TheFileSet.Position(link.source.Source()), analysis.where(link, "frame"))
 		}
 	}
 }
@@ -392,12 +435,4 @@ func (analysis *escapeAnalysisT) where(link *valueLinkT, ok string) string {
 		return "escapes, passed to a parameter, or stored in an object, that may escape"
 	}
 	return ok
-}
-
-// The package procedure that 'call' is in.
-func topProc(call *cps.CallNodeT) *cps.CallNodeT {
-	for call.Parent() != nil {
-		call = call.Parent()
-	}
-	return call
 }

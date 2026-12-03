@@ -400,13 +400,19 @@ func CalledLambda(call *CallNodeT) *CallNodeT {
 	return nil
 }
 
-func lambdaBinding(call *CallNodeT) *VariableT {
+// The variable that the lambda 'call' is bound to by a let or letrec, or
+// nil if it isn't bound by one.
+
+func LambdaBinding(call *CallNodeT) *VariableT {
 	bindingCall := call.parent
+	if bindingCall == nil {
+		return nil
+	}
 	switch bindingCall.Primop.Name() {
 	case "let", "letrec":
 		return bindingCall.Outputs[call.index]
 	default:
-		panic("unknown lambda binding call")
+		return nil
 	}
 }
 
@@ -513,7 +519,7 @@ func isAncestor(node NodeT, ancestor NodeT) bool {
 
 // Find the lowest ancestor of N that has a set flag
 
-func markedAncestor(node NodeT) NodeT {
+func MarkedAncestor(node NodeT) NodeT {
 	for ; !IsNil(node); node = node.Parent() {
 		if node.Flag() != 0 {
 			return node
@@ -536,7 +542,7 @@ func leastCommonAncestor(nodes []NodeT) NodeT {
 	top := nodes[0]
 	markAncestors(top, 1)
 	for i := 0; i < len(nodes); i++ {
-		newTop := markedAncestor(nodes[i])
+		newTop := MarkedAncestor(nodes[i])
 		unmarkAncestorsTo(top, newTop)
 		top = newTop
 	}

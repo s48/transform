@@ -235,7 +235,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 	temp := joinValueVar.Refs
 	joinValueVar.Refs = []*ReferenceNodeT{}
 	for _, ref := range temp {
-		jumpLambda := markedAncestor(ref)
+		jumpLambda := MarkedAncestor(ref)
 		ReplaceInput(ref, MakeReferenceNode(newJoinValueVars[jumpLambda]))
 	}
 	for jumpLambda, _ := range newJoinValueVars {

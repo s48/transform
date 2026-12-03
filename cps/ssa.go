@@ -192,7 +192,7 @@ func bindDominatees(block *cellBlockT) {
 	for _, child := range block.dominatees {
 		if child.start.CallType == JumpLambda {
 			Push(&vals, child.start)
-			Push(&vars, lambdaBinding(child.start))
+			Push(&vars, LambdaBinding(child.start))
 		}
 	}
 	if len(vars) == 0 {
