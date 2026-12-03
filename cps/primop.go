@@ -15,6 +15,16 @@ import (
 type PrimopT interface {
 	Name() string
 	SideEffects() bool
+	// The simplify method optimizes the call based on its arguments,
+	// constant folding, for example, or how its output is or is not
+	// used.  The method must obey the following constraints:
+	//   - It must not examine or change anything higher in the code,
+	//     for example at the sources of its inputs.
+	//   - MarkChanged must be called on any call that is modified,
+	//     either this call itself or any calls below it.
+	//   - If it makes no changes it must call SimplifyNext(call).
+	// Primops that do not have any specific optimizations should have
+	// a simplifier that just calls DefaultSimplify(call).
 	Simplify(call *CallNodeT)
 	// The return values are the inputs' and outputs' register usages.
 	RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT)
