@@ -420,7 +420,8 @@ func (block *regBlockT) Initialize(start *cps.CallNodeT, end *cps.CallNodeT) {
 	for call := start; ; call = call.Next[0] {
 		cps.Push(&block.calls, call)
 		inputs, outputs := call.Primop.RegisterUsage(call)
-		// The generic primops in cps/base_primop.go are only for evaluating code.
+		// The generic primops' register usage in cps/base_primop.go is a
+		// placeholder, which the back end replaces.
 		for _, spec := range slices.Concat(inputs, outputs) {
 			if spec != nil && spec.Class == cps.GeneralRegister {
 				panic(fmt.Sprintf("call %s uses a generic primop's register specs", call))

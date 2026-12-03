@@ -384,8 +384,8 @@ type VariableT struct {
 	RegAlloc any // the register allocator's state
 }
 
-// The register assigned to a variable, for printing and evaluating code
-// after register allocation.  The register allocator replaces this.
+// The register assigned to a variable, for printing code after
+// register allocation.  The register allocator replaces this.
 var VariableRegister = func(*VariableT) RegisterT { return nil }
 
 func (vart *VariableT) String() string {
