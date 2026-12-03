@@ -73,7 +73,8 @@ const EscapingParamsFlag = "escapingParams"
 // Implemented by primops whose outputs may refer to the data that an
 // input refers to, such as the elements of a slice, which are in an
 // object of their own.  RefersToInputData returns true if 'call's
-// outputs may refer to the data of its i'th input.
+// outputs may refer to the data of its i'th input.  Only the outputs
+// that may hold an address are followed (see mayHoldAddress).
 type RefersToInputDataT interface {
 	RefersToInputData(call *cps.CallNodeT, i int) bool
 }
@@ -278,8 +279,12 @@ func (analysis *escapeAnalysisT) checkReference(ref *cps.ReferenceNodeT, link *v
 	}
 	refersToData, isRefersToData := primop.(RefersToInputDataT)
 	if isRefersToData && refersToData.RefersToInputData(call, index) {
+		// An output that can't hold an address, such as a new slice's
+		// length, doesn't refer to the data.
 		for _, output := range call.Outputs {
-			analysis.checkReferences(output, link, proc)
+			if mayHoldAddress(output.Type) {
+				analysis.checkReferences(output, link, proc)
+			}
 		}
 		return ""
 	}
