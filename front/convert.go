@@ -39,8 +39,11 @@ type envT struct {
 	// expressions, by name, and those not yet added to the package.
 	madeProcs    map[string]*VariableT
 	newMadeProcs []madeProcT
-	// types.Obj -> lexically-bound variable
-	bindings BindingsT
+	// types.Obj -> the lexically-bound variables, one for each part of
+	// the object's type
+	bindings map[types.Object][]*VariableT
+	// The parts of a value of a type (see FrontEndT.parts).
+	parts func(types.Type) []types.Type
 	// For adding 'makeCell' calls at the beginning.
 	currentBlock util.StackT[*CallsT]
 
@@ -58,14 +61,77 @@ type envT struct {
 
 type BindingsT map[types.Object]*VariableT
 
-func bindIdent(bindings BindingsT, ident *ast.Ident, typeInfo *types.Info) *VariableT {
-	obj := typeInfo.ObjectOf(ident)
+// The parts of one Go value, a node for each (see FrontEndT.parts).
+type valueT []NodeT
+
+// The node of 'value', which has one part.
+func (value valueT) single() NodeT {
+	if len(value) != 1 {
+		panic(fmt.Sprintf("a value with %d parts where one part is needed", len(value)))
+	}
+	return value[0]
+}
+
+// The parts of 'values', in order.
+func flatten(values []valueT) []NodeT {
+	return slices.Concat(values...)
+}
+
+// The nodes of 'nodes', as the inputs that BuildNoOutputCall and the
+// like take.
+func anyNodes(nodes []NodeT) []any {
+	return Map(func(node NodeT) any { return node }, nodes)
+}
+
+// A reference to each of 'vars'.
+func references(vars []*VariableT) valueT {
+	value := make(valueT, len(vars))
+	for i, vart := range vars {
+		value[i] = MakeReferenceNode(vart)
+	}
+	return value
+}
+
+// New variables named 'name', one for each part of a value of type
+// 'typ', with the source position 'source', if any.
+func (env *envT) makePartVars(name string, typ types.Type, source ...token.Pos) []*VariableT {
+	parts := env.parts(typ)
+	vars := make([]*VariableT, len(parts))
+	for i, part := range parts {
+		vars[i] = MakeVariable(name, part, source...)
+	}
+	return vars
+}
+
+// 'tuple' with each type replaced with its parts.
+func (env *envT) partsTuple(tuple *types.Tuple) *types.Tuple {
+	vars := []*types.Var{}
+	split := false
+	for i := range tuple.Len() {
+		parts := env.parts(tuple.At(i).Type())
+		if len(parts) != 1 {
+			split = true
+		}
+		for _, part := range parts {
+			vars = append(vars, types.NewVar(tuple.At(i).Pos(), tuple.At(i).Pkg(), tuple.At(i).Name(), part))
+		}
+	}
+	if !split {
+		return tuple
+	}
+	return types.NewTuple(vars...)
+}
+
+// Binds 'ident', which is declared in the source, to new variables, one
+// for each part of its type.
+func (env *envT) bindIdent(ident *ast.Ident) []*VariableT {
+	obj := env.typeInfo.ObjectOf(ident)
 	if obj == nil {
 		panic("no type object for identifier '" + ident.Name + "'")
 	}
-	vart := MakeVariable(ident.Name, obj.Type(), ident.Pos())
-	bindings[obj] = vart
-	return vart
+	vars := env.makePartVars(ident.Name, obj.Type(), ident.Pos())
+	env.bindings[obj] = vars
+	return vars
 }
 
 // 'break' with a label means to jump to the statement after the labeled for/switch/select
@@ -82,41 +148,48 @@ func bindIdent(bindings BindingsT, ident *ast.Ident, typeInfo *types.Info) *Vari
 // a second one for break, and a third for continue.  At this point we don't
 // handle labels for break and continue.
 
-func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT) *envT {
+func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT, parts func(types.Type) []types.Type) *envT {
 	return &envT{
 		typeInfo:         typeInfo,
 		packageBindings:  pkgBindings,
 		newPackageVars:   nil,
 		madeProcs:        map[string]*VariableT{},
 		nilTypes:         map[*ast.Ident]types.Type{},
-		bindings:         BindingsT{},
+		bindings:         map[types.Object][]*VariableT{},
+		parts:            parts,
 		continueBindings: BindingsT{},
 		breakBindings:    BindingsT{}}
 }
 
-// Bind a variable declared in the source.  An aggregate variable does
-// not need a cell, as assigning to it copies into the aggregate that it
-// already refers to (see PointerLhsT).
-func (env *envT) bindLocalVar(ident *ast.Ident) *VariableT {
-	vart := bindIdent(env.bindings, ident, env.typeInfo)
-	if !isAggregateType(env.typeInfo.ObjectOf(ident).Type()) {
-		vart.Type = types.NewPointer(vart.Type)
-		env.addMakeCell(vart)
+// Bind a variable declared in the source, with a cell for each part of
+// its type.  An aggregate part does not need a cell, as assigning to it
+// copies into the aggregate that it already refers to (see
+// PointerLhsT).
+func (env *envT) bindLocalVar(ident *ast.Ident) []*VariableT {
+	vars := env.bindIdent(ident)
+	for _, vart := range vars {
+		if !isAggregateType(vart.Type) {
+			vart.Type = types.NewPointer(vart.Type)
+			env.addMakeCell(vart)
+		}
 	}
-	return vart
+	return vars
 }
 
 // Bind a variable declared in the source to an initial value.  If
 // 'copyValue' is true an aggregate value is copied.
-func (env *envT) bindLocalVarToValue(ident *ast.Ident, value NodeT, copyValue bool, calls *CallsT) {
-	vart := env.bindLocalVar(ident)
-	if IsCellVariable(vart) {
-		calls.BuildNoOutputCall("cellSet", vart, value)
-	} else {
-		if copyValue {
-			value = freshAggregateCopy(value, vart.Type, calls)
+func (env *envT) bindLocalVarToValue(ident *ast.Ident, value valueT, copyValue bool, calls *CallsT) {
+	vars := env.bindLocalVar(ident)
+	for i, vart := range vars {
+		part := value[i]
+		if IsCellVariable(vart) {
+			calls.BuildNoOutputCall("cellSet", vart, part)
+		} else {
+			if copyValue {
+				part = freshAggregateCopy(part, vart.Type, calls)
+			}
+			calls.BuildVarCall("let", vart, part)
 		}
-		calls.BuildVarCall("let", vart, value)
 	}
 }
 
@@ -124,17 +197,28 @@ func (env *envT) addMakeCell(vart *VariableT) {
 	env.currentBlock.Top().AddFirst(MakeCall(LookupPrimop("makeCell"), []*VariableT{vart}))
 }
 
-func (env *envT) lookupVar(ident *ast.Ident) *VariableT {
-	return env.lookupObj(env.typeInfo.ObjectOf(ident))
-}
-
-func (env *envT) lookupObj(obj types.Object) *VariableT {
+// The variables bound to 'ident': a local's, one for each part of its
+// type, or a package-level one's, or nil if it isn't bound.
+func (env *envT) lookupVars(ident *ast.Ident) []*VariableT {
+	obj := env.typeInfo.ObjectOf(ident)
 	if obj == nil {
 		return nil
 	}
-	vart, found := env.bindings[obj]
+	vars, found := env.bindings[obj]
 	if found {
-		return vart
+		return vars
+	}
+	vart := env.packageBindings[obj]
+	if vart != nil {
+		return []*VariableT{vart}
+	}
+	return nil
+}
+
+// The variable bound to 'obj', which is declared at the package level.
+func (env *envT) lookupObj(obj types.Object) *VariableT {
+	if obj == nil {
+		return nil
 	}
 	return env.packageBindings[obj]
 }
@@ -151,7 +235,7 @@ func CpsFunc(
 	typ types.Type,
 	env *envT) *CallNodeT {
 
-	contVar := MakeVariable("c", typ.(*types.Signature).Results())
+	contVar := MakeVariable("c", env.partsTuple(typ.(*types.Signature).Results()))
 	env.returnVars.Push(contVar)
 	calls := MakeCalls()
 	env.currentBlock.Push(calls)
@@ -188,20 +272,21 @@ func CpsFunc(
 	return lambda
 }
 
-// Make the variables for a procedure's parameters.  Aggregate arguments
-// are copied, as the caller passes a reference to its value (see
-// PointerLhsT).  An unnamed parameter gets a variable that is not used.
+// Make the variables for a procedure's parameters, one for each part of
+// each parameter's type.  Aggregate arguments are copied, as the caller
+// passes a reference to its value (see PointerLhsT).  An unnamed
+// parameter gets variables that are not used.
 func makeParamVars(fields []*ast.Field, env *envT, calls *CallsT) []*VariableT {
 	vars := []*VariableT{}
 	for _, field := range fields {
 		if len(field.Names) == 0 {
-			vars = append(vars, MakeVariable("_", env.typeInfo.Types[field.Type].Type))
+			vars = append(vars, env.makePartVars("_", env.typeInfo.Types[field.Type].Type)...)
 		}
 		for _, ident := range field.Names {
 			paramVarType := env.typeInfo.Defs[ident].Type() // .Underlying()
-			paramVar := MakeVariable(ident.Name, paramVarType)
-			vars = append(vars, paramVar)
-			env.bindLocalVarToValue(ident, MakeReferenceNode(paramVar), true, calls)
+			paramVars := env.makePartVars(ident.Name, paramVarType)
+			vars = append(vars, paramVars...)
+			env.bindLocalVarToValue(ident, references(paramVars), true, calls)
 		}
 	}
 	return vars
@@ -210,14 +295,16 @@ func makeParamVars(fields []*ast.Field, env *envT, calls *CallsT) []*VariableT {
 // Bind a variable declared in the source with no initial value, which
 // starts with its type's zero value, as for 'var x T'.
 func (env *envT) bindZeroVar(ident *ast.Ident, calls *CallsT) {
-	vart := env.bindLocalVar(ident)
+	vars := env.bindLocalVar(ident)
 	defaultValue := LookupPrimop("defaultValue")
-	if IsCellVariable(vart) {
-		valueVar := MakeVariable(ident.Name, CellContentsType(vart))
-		calls.AddCall(defaultValue, []*VariableT{valueVar}, nil)
-		calls.BuildNoOutputCall("cellSet", vart, valueVar)
-	} else {
-		calls.AddCall(defaultValue, []*VariableT{vart}, nil)
+	for _, vart := range vars {
+		if IsCellVariable(vart) {
+			valueVar := MakeVariable(ident.Name, CellContentsType(vart))
+			calls.AddCall(defaultValue, []*VariableT{valueVar}, nil)
+			calls.BuildNoOutputCall("cellSet", vart, valueVar)
+		} else {
+			calls.AddCall(defaultValue, []*VariableT{vart}, nil)
+		}
 	}
 }
 
@@ -236,7 +323,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			case token.VAR:
 				for _, rawSpec := range decl.Specs {
 					spec := rawSpec.(*ast.ValueSpec)
-					values := []NodeT{}
+					values := []valueT{}
 					if spec.Values != nil {
 						values = cpsArguments(spec.Values, env, calls)
 					}
@@ -274,9 +361,9 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			token.OR_ASSIGN, token.XOR_ASSIGN, token.SHL_ASSIGN,
 			token.SHR_ASSIGN, token.AND_NOT_ASSIGN:
 
-			rhs := cpsExpr(x.Rhs[0], env, calls)[0]
+			rhs := cpsExpr(x.Rhs[0], env, calls)[0].single()
 			lhs := cpsLhs(x.Lhs[0], false, env, calls)
-			before := lhs.read(calls)
+			before := lhs.read(calls).single()
 			primop := binaryPrimop(opAssignPrimops[x.Tok], env.typeInfo.Types[x.Lhs[0]].Type)
 			after := makeExprCall(primop, x.TokPos, x.Lhs[0], env, calls, before, rhs)[0]
 			lhs.write(after, calls)
@@ -298,7 +385,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			makeForLoop(nil, nil, body, post, x.For, env, calls)
 		} else {
 			condCalls := MakeCalls()
-			cond := cpsExpr(x.Cond, env, condCalls)[0]
+			cond := cpsExpr(x.Cond, env, condCalls)[0].single()
 			makeForLoop(condCalls, cond, body, post, x.For, env, calls)
 		}
 	case *ast.RangeStmt:
@@ -314,11 +401,11 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			delta = big.NewInt(-1)
 		}
 		deltaNode := MakeLiteral(delta, env.typeInfo.Types[x.X].Type)
-		before := lhs.read(calls)
+		before := lhs.read(calls).single()
 		after := makeExprCall("+", x.TokPos, x.X, env, calls, before, deltaNode)[0]
 		lhs.write(after, calls)
 	case *ast.ReturnStmt:
-		var values []NodeT
+		var values []valueT
 		if len(x.Results) == 0 && env.namedResults.Top() != nil {
 			// A bare return of named results returns their values.
 			for _, ident := range env.namedResults.Top() {
@@ -334,9 +421,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 				values = cpsArguments(x.Results, env, calls)
 			}
 		}
-		// Use Map to convert []NodeT to []Any to satisfy Go's type checking.
-		anyValues := Map(func(x NodeT) any { return x }, values)
-		anyValues = append([]any{env.returnVars.Top()}, anyValues...)
+		anyValues := append([]any{env.returnVars.Top()}, anyNodes(flatten(values))...)
 		calls.BuildFinalCall("return", 0, anyValues...)
 		calls.SetLastSource(x.Return)
 	case *ast.LabeledStmt:
@@ -346,18 +431,21 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			// panic(v) does not return, so, like a return, it ends
 			// the block.  A function may end with one instead of a
 			// return.
-			arg := cpsArguments(x.X.(*ast.CallExpr).Args, env, calls)[0]
+			arg := cpsArguments(x.X.(*ast.CallExpr).Args, env, calls)[0].single()
 			calls.BuildFinalCall("panic", 0, arg)
 			calls.SetLastSource(x.X.Pos())
 			return
 		}
 		results := cpsExpr(x.X, env, calls)
-		EraseAll(results)
+		EraseAll(flatten(results))
 	case *ast.BranchStmt:
 		var jumpVar *VariableT
 		switch x.Tok {
 		case token.GOTO:
-			jumpVar = env.lookupVar(x.Label)
+			labelVars := env.lookupVars(x.Label)
+			if labelVars != nil {
+				jumpVar = labelVars[0]
+			}
 		case token.BREAK:
 			jumpVar = env.breakVars.Top()
 		case token.CONTINUE:
@@ -442,7 +530,9 @@ func cpsBlock(statements []ast.Stmt, env *envT, calls *CallsT) {
 func cpsBlockLabels(labels []*ast.Ident, blocks [][]ast.Stmt, env *envT, calls *CallsT) {
 	vars := []*VariableT{}
 	for _, label := range labels {
-		labelVar := bindIdent(env.bindings, label, env.typeInfo)
+		obj := env.typeInfo.ObjectOf(label)
+		labelVar := MakeVariable(label.Name, obj.Type(), label.Pos())
+		env.bindings[obj] = []*VariableT{labelVar}
 		// A label's types.Object has no type (it is Typ[Invalid]).  The
 		// variable is bound to a jump lambda, which, like those for
 		// loops and switches, has no type.
@@ -500,7 +590,7 @@ func cpsIfStatement(x *ast.IfStmt, env *envT, calls *CallsT) {
 		falseCalls.BuildFinalCall("jump", 0, joinVar)
 	}
 
-	cond := cpsExpr(x.Cond, env, calls)[0]
+	cond := cpsExpr(x.Cond, env, calls)[0].single()
 	if len(joinVar.Refs) == 0 {
 		makeIf(cond, trueCalls, falseCalls, nil, x.If, calls)
 	} else {
@@ -537,7 +627,7 @@ func cpsSwitchStatement(x *ast.SwitchStmt, env *envT, calls *CallsT) {
 	}
 	var tagNode NodeT
 	if x.Tag != nil {
-		tagNode = cpsExpr(x.Tag, env, calls)[0]
+		tagNode = cpsExpr(x.Tag, env, calls)[0].single()
 	}
 	breakVar := MakeVariable("break", nil)
 	env.breakVars.Push(breakVar)
@@ -611,7 +701,7 @@ func cpsSwitchCaseCond(
 	calls *CallsT) {
 
 	for _, expr := range caseClause.List {
-		value := cpsExpr(expr, env, calls)[0]
+		value := cpsExpr(expr, env, calls)[0].single()
 		if tagNode != nil {
 			value = MakeReferenceNode(calls.BuildCall(
 				"==",
@@ -725,14 +815,14 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 // We don't currently do this.
 
 func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
-	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0]
+	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0].single()
 	var keyLhs LhsT
 	var valueLhs LhsT
 	if rangeStmt.Tok == token.ILLEGAL {
 		// We make an LHS with an unbound variable.
 		keyVar := MakeVariable("key", types.NewPointer(types.Typ[types.Int]), rangeStmt.For)
 		env.addMakeCell(keyVar)
-		keyLhs = &PointerLhsT{"cellRef", "cellSet", keyVar, rangeStmt.For, true}
+		keyLhs = &PointerLhsT{env, "cellRef", "cellSet", keyVar, rangeStmt.For, true}
 	} else {
 		newOkay := rangeStmt.Tok == token.DEFINE
 		keyLhs = cpsLhs(rangeStmt.Key, newOkay, env, calls)
@@ -768,34 +858,34 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	if valueLhs != nil && indexPrimop == "" {
 		panic(fmt.Sprintf("range value over an unsupported type at %s", source(rangeStmt.X.Pos())))
 	}
-	keyLhs.write(MakeLiteral(big.NewInt(0), types.Typ[types.Int]), calls)
+	keyLhs.write(valueT{MakeLiteral(big.NewInt(0), types.Typ[types.Int])}, calls)
 	body := func(env *envT, calls *CallsT) {
 		if valueLhs != nil {
 			// An aggregate element's address is its value; see PointerLhsT.
 			valueType := valueLhs.valueType()
 			if isAggregateType(valueType) {
 				valueVar := MakeVariable("v", valueType)
-				calls.BuildVarCall(indexPrimop, valueVar, CopyNodeTree(rangeVal), keyLhs.read(calls))
-				valueLhs.write(MakeReferenceNode(valueVar), calls)
+				calls.BuildVarCall(indexPrimop, valueVar, CopyNodeTree(rangeVal), keyLhs.read(calls).single())
+				valueLhs.write(valueT{MakeReferenceNode(valueVar)}, calls)
 			} else {
 				pointerVar := MakeVariable("v", types.NewPointer(valueType))
-				calls.BuildVarCall(indexPrimop, pointerVar, CopyNodeTree(rangeVal), keyLhs.read(calls))
+				calls.BuildVarCall(indexPrimop, pointerVar, CopyNodeTree(rangeVal), keyLhs.read(calls).single())
 				// calls.SetLastSource(x.Lbrack)
-				valueVar := MakeVariable("v", valueType)
-				calls.BuildVarCall("pointerRef", valueVar, pointerVar)
-				valueLhs.write(MakeReferenceNode(valueVar), calls)
+				valueVars := env.makePartVars("v", valueType)
+				calls.AddPrimopVarsCall("pointerRef", valueVars, MakeReferenceNode(pointerVar))
+				valueLhs.write(references(valueVars), calls)
 			}
 		}
 		cpsStmt(rangeStmt.Body, env, calls)
 	}
 	post := MakeCalls()
-	keyVal := keyLhs.read(post)
+	keyVal := keyLhs.read(post).single()
 	keyVal = MakeReferenceNode(post.BuildCall("+", "keyval", keyVal.(*ReferenceNodeT).Variable.Type, keyVal, 1))
 	post.SetLastSource(rangeStmt.Range)
-	keyLhs.write(keyVal, post)
+	keyLhs.write(valueT{keyVal}, post)
 	post.SetLastSource(rangeStmt.Range)
 	condCalls := MakeCalls()
-	keyVal = keyLhs.read(condCalls)
+	keyVal = keyLhs.read(condCalls).single()
 	condVar := condCalls.BuildCall("<", "cond", types.Typ[types.Bool], keyVal, rangeLimit)
 	condCalls.SetLastSource(rangeStmt.Range)
 	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, rangeStmt.For, env, calls)
@@ -848,14 +938,14 @@ func makeBoolJump(joinVar *VariableT, value bool) *CallsT {
 //   the call to the value of g happens before the call to the value of h
 // Other than that, f, a, g, h, and b can be evaluated in any order.
 
-func cpsArguments(args []ast.Expr, env *envT, calls *CallsT) []NodeT {
-	values := []NodeT{}
-	for _, arg := range args {
+func cpsArguments(args []ast.Expr, env *envT, calls *CallsT) []valueT {
+	values := make([]valueT, len(args))
+	for i, arg := range args {
 		value := cpsExpr(arg, env, calls)
 		if len(value) != 1 {
 			panic(fmt.Sprintf("argument didn't return one value %v", arg))
 		}
-		values = append(values, value[0])
+		values[i] = value[0]
 	}
 	return values
 }
@@ -873,11 +963,13 @@ func cleanExpr(astNode ast.Expr, env *envT) ast.Expr {
 	return astNode
 }
 
-func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
+// The values of 'astNode', usually one but more for a call with several
+// results, each with its parts.
+func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 	astNode = cleanExpr(astNode, env) // remove any parens or type parameters
 	switch x := astNode.(type) {
 	case *ast.Ident:
-		return []NodeT{cpsIdent(x, false, env, calls)}
+		return []valueT{cpsIdent(x, false, env, calls)}
 	case *ast.BasicLit:
 		// Integers, characters, and strings.  go/types has the value.
 		typeAndValue := env.typeInfo.Types[x]
@@ -885,7 +977,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			panic(fmt.Sprintf("unrecognized BasicLit type %v '%s' at %s",
 				x.Kind, x.Value, source(x.Pos())))
 		}
-		return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
+		return []valueT{{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}}
 	case *ast.CompositeLit:
 		return cpsCompositeLit(x, env, calls)
 	case *ast.UnaryExpr:
@@ -913,41 +1005,41 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				if !isAggregateType(operandType) {
 					cell := calls.BuildCall("makeCell", "v", types.NewPointer(operandType))
 					calls.SetLastSource(x.OpPos)
-					calls.BuildNoOutputCall("cellSet", cell, value)
-					return []NodeT{MakeReferenceNode(cell)}
+					calls.BuildNoOutputCall("cellSet", append([]any{cell}, anyNodes(value)...)...)
+					return []valueT{{MakeReferenceNode(cell)}}
 				}
 				pointerVar := calls.BuildCall("aggregateToPointer", "v",
-					types.NewPointer(operandType), value)
+					types.NewPointer(operandType), value.single())
 				calls.SetLastSource(x.OpPos)
-				return []NodeT{MakeReferenceNode(pointerVar)}
+				return []valueT{{MakeReferenceNode(pointerVar)}}
 			}
 			if isAggregateType(operandType) {
-				value := cpsLhs(operand, false, env, calls).read(calls)
+				value := cpsLhs(operand, false, env, calls).read(calls).single()
 				pointerVar := calls.BuildCall("aggregateToPointer", "v",
 					types.NewPointer(operandType), value)
 				calls.SetLastSource(x.OpPos)
-				return []NodeT{MakeReferenceNode(pointerVar)}
+				return []valueT{{MakeReferenceNode(pointerVar)}}
 			}
 			switch operand := operand.(type) {
 			case *ast.Ident:
-				vart := env.lookupVar(operand)
-				if vart != nil && IsCellVariable(vart) {
-					return []NodeT{MakeReferenceNode(vart)}
+				vars := env.lookupVars(operand)
+				if len(vars) == 1 && IsCellVariable(vars[0]) {
+					return []valueT{{MakeReferenceNode(vars[0])}}
 				}
-				if vart != nil && vart.HasFlag("packageVar") {
-					lhs := packageVarLhs(vart, x.OpPos, calls)
-					return []NodeT{MakeReferenceNode(lhs.pointer)}
+				if len(vars) == 1 && vars[0].HasFlag("packageVar") {
+					lhs := packageVarLhs(env, vars[0], x.OpPos, calls)
+					return []valueT{{MakeReferenceNode(lhs.pointer)}}
 				}
 			case *ast.IndexExpr, *ast.StarExpr, *ast.SelectorExpr:
 				lhs := cpsLhs(operand, false, env, calls).(*PointerLhsT)
-				return []NodeT{MakeReferenceNode(lhs.pointer)}
+				return []valueT{{MakeReferenceNode(lhs.pointer)}}
 			}
 			panic(fmt.Sprintf("taking the address of %T is not supported at %s",
 				operand, source(x.OpPos)))
 		default:
 			panic(fmt.Sprintf("unrecognized unary operator '%s' at %s", op, source(x.Pos())))
 		}
-		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
 		return makeExprCall(op, x.OpPos, x, env, calls, value)
 	case *ast.BinaryExpr:
 		if x.Op.String() == "&&" || x.Op.String() == "||" {
@@ -958,7 +1050,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				primop = "<"
 			}
 			inputs := cpsArguments([]ast.Expr{x.Y, x.X}, env, calls)
-			return makeExprCall(primop, x.OpPos, x, env, calls, inputs...)
+			return makeExprCall(primop, x.OpPos, x, env, calls, flatten(inputs)...)
 		} else {
 			results, isSliceNil := cpsSliceNilComparison(x, env, calls)
 			if isSliceNil {
@@ -966,19 +1058,19 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			}
 			inputs := cpsArguments([]ast.Expr{x.X, x.Y}, env, calls)
 			primop := binaryPrimop(x.Op.String(), env.typeInfo.Types[x.X].Type)
-			return makeExprCall(primop, x.OpPos, x, env, calls, inputs...)
+			return makeExprCall(primop, x.OpPos, x, env, calls, flatten(inputs)...)
 		}
 	case *ast.IndexExpr:
-		return []NodeT{cpsLhs(x, false, env, calls).read(calls)}
+		return []valueT{cpsLhs(x, false, env, calls).read(calls)}
 	case *ast.CallExpr:
 		return cpsCallExpr(x, env, calls)
 	case *ast.ArrayType:
 		// The type of the expression is the type expression.
-		return []NodeT{MakeLiteral(nil, env.typeInfo.Types[x].Type)}
+		return []valueT{{MakeLiteral(nil, env.typeInfo.Types[x].Type)}}
 	case *ast.SliceExpr:
 		// slice(x, low, high, max), with the defaults filled in.  The
 		// back end checks the bounds.
-		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
 		value, valueType := derefArrayPointer(value, env.typeInfo.Types[x.X].Type, calls)
 		intType := types.Typ[types.Int]
 		var length, capacity func() NodeT
@@ -988,10 +1080,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			capacity = length
 		case *types.Slice:
 			length = func() NodeT {
-				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
+				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0].single()
 			}
 			capacity = func() NodeT {
-				return makeExprTypeCall("cap", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
+				return makeExprTypeCall("cap", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0].single()
 			}
 		case *types.Basic:
 			// A string has no capacity, and no 'max' (s[i:j:k] is not
@@ -1000,7 +1092,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 				panic(fmt.Sprintf("slicing a %s is not supported at %s", valueType, source(x.Pos())))
 			}
 			length = func() NodeT {
-				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0]
+				return makeExprTypeCall("len", x.Rbrack, intType, env, calls, CopyNodeTree(value))[0].single()
 			}
 			capacity = length
 		default:
@@ -1010,37 +1102,37 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 			if expr == nil {
 				return missing()
 			}
-			return cpsArguments([]ast.Expr{expr}, env, calls)[0]
+			return cpsArguments([]ast.Expr{expr}, env, calls)[0].single()
 		}
 		low := bound(x.Low, func() NodeT { return MakeLiteral(big.NewInt(0), intType) })
 		high := bound(x.High, length)
 		max := bound(x.Max, capacity)
 		return makeExprCall("slice", x.Lbrack, x, env, calls, value, low, high, max)
 	case *ast.FuncLit: // .Type *FuncType   .Body *BlockStmt
-		return []NodeT{CpsFunc("@", nil, x.Type, x.Body, env.typeInfo.Types[x].Type, env)}
+		return []valueT{{CpsFunc("@", nil, x.Type, x.Body, env.typeInfo.Types[x].Type, env)}}
 	case *ast.SelectorExpr:
 		// 'const' from another package
 		typeAndValue := env.typeInfo.Types[x]
 		if typeAndValue.IsValue() && typeAndValue.Value != nil {
-			return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
+			return []valueT{{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}}
 		}
 		if isQualifiedIdent(x, env) {
 			// A variable or function of another package.
-			return []NodeT{cpsIdent(x.Sel, false, env, calls)}
+			return []valueT{cpsIdent(x.Sel, false, env, calls)}
 		}
 		selection := env.typeInfo.Selections[x]
 		if selection != nil && selection.Kind() == types.FieldVal {
-			return []NodeT{cpsFieldLhs(x, env, calls).read(calls)}
+			return []valueT{cpsFieldLhs(x, env, calls).read(calls)}
 		}
 		if selection != nil && selection.Kind() == types.MethodVal {
-			return []NodeT{cpsMethodValue(x, selection, env, calls)}
+			return []valueT{{cpsMethodValue(x, selection, env, calls)}}
 		}
 		if selection != nil && selection.Kind() == types.MethodExpr {
-			return []NodeT{cpsMethodExpr(x, selection, false, env)}
+			return []valueT{{cpsMethodExpr(x, selection, false, env)}}
 		}
 		panic(fmt.Sprintf("unhandled selector expression %s", source(x.Pos())))
 	case *ast.StarExpr:
-		pointer := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
+		pointer := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
 		pointerVar := pointer.(*ReferenceNodeT).Variable
 		valueType := pointerVar.Type.(*types.Pointer).Elem()
 		// A pointer to an aggregate is the aggregate's value (see
@@ -1049,9 +1141,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 		if isAggregateType(valueType) {
 			primop = "pointerToAggregate"
 		}
-		valueVar := calls.BuildCall(primop, pointerVar.Name, valueType, pointer)
+		valueVars := env.makePartVars(pointerVar.Name, valueType)
+		calls.AddPrimopVarsCall(primop, valueVars, pointer)
 		calls.SetLastSource(x.Star)
-		return []NodeT{MakeReferenceNode(valueVar)}
+		return []valueT{references(valueVars)}
 	default:
 		panic(fmt.Sprintf("unrecognized expression %T %s", astNode, source(astNode.Pos())))
 	}
@@ -1068,8 +1161,9 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []NodeT {
 // A nested literal of an array or struct, which is stored in place, is
 // made in place: its elements are values of the outer literal, with
 // longer paths.  Other nested literals, such as slices, are made
-// separately.
-func cpsCompositeLit(x *ast.CompositeLit, env *envT, calls *CallsT) []NodeT {
+// separately.  A value with several parts has each part as a value of
+// its own, whose path ends with the part's index.
+func cpsCompositeLit(x *ast.CompositeLit, env *envT, calls *CallsT) []valueT {
 	inputs := []NodeT{}
 	cpsLiteralElements(x, []int64{}, &inputs, env, calls)
 	return makeExprCall("makeLiteral", x.Lbrace, x, env, calls, inputs...)
@@ -1097,11 +1191,18 @@ func cpsLiteralElements(x *ast.CompositeLit, path []int64, inputs *[]NodeT, env 
 		if isNested && isStoredInPlace(env.typeInfo.Types[nested].Type) {
 			cpsLiteralElements(nested, eltPath, inputs, env, calls)
 		} else {
-			Push(inputs, NodeT(MakeLiteral(big.NewInt(int64(len(eltPath))), intType)))
-			for _, i := range eltPath {
-				Push(inputs, NodeT(MakeLiteral(big.NewInt(i), intType)))
+			value := cpsArguments([]ast.Expr{elt}, env, calls)[0]
+			for part, node := range value {
+				partPath := eltPath
+				if len(value) != 1 {
+					partPath = append(slices.Clone(eltPath), int64(part))
+				}
+				Push(inputs, NodeT(MakeLiteral(big.NewInt(int64(len(partPath))), intType)))
+				for _, i := range partPath {
+					Push(inputs, NodeT(MakeLiteral(big.NewInt(i), intType)))
+				}
+				Push(inputs, node)
 			}
-			Push(inputs, cpsArguments([]ast.Expr{elt}, env, calls)[0])
 		}
 		index += 1
 	}
@@ -1145,16 +1246,16 @@ func isQualifiedIdent(x *ast.SelectorExpr, env *envT) bool {
 	return isPackage
 }
 
-func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
+func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) valueT {
 	typeAndValue := env.typeInfo.Types[ident]
 	if typeAndValue.IsValue() && typeAndValue.Value != nil {
-		return MakeLiteral(typeAndValue.Value, typeAndValue.Type)
+		return valueT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
 	}
 	if typeAndValue.IsNil() {
 		return cpsNil(ident, env, calls)
 	}
-	vart := env.lookupVar(ident)
-	if vart == nil {
+	vars := env.lookupVars(ident)
+	if vars == nil {
 		// It's a Go built-in like 'len', 'make', or 'uint64' (in a
 		// cast). We assume it's implemented by a primop.  Uses[ident]
 		// is non-nil for source packages (e.g. vpu) and nil for
@@ -1165,26 +1266,31 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) NodeT {
 		if primop == nil {
 			panic(fmt.Sprintf("unbound variable %s", ident.Name))
 		}
-		vart = MakeVariable(ident.Name, typeAndValue.Type, ident.Pos())
+		vart := MakeVariable(ident.Name, typeAndValue.Type, ident.Pos())
 		vart.Flags["package"] = true
 		vart.Flags["primop"] = primop
+		vars = []*VariableT{vart}
 	}
-	env.notePackageRef(vart)
-	if vart.HasFlag("packageVar") {
-		return packageVarLhs(vart, ident.Pos(), calls).read(calls)
-	} else if vart.HasFlag("package") {
-		// A 'func' is referred to directly, whether or not it is being
-		// called.
-	} else if IsCellVariable(vart) {
-		vart = calls.BuildCall("cellRef", vart.Name, CellContentsType(vart), vart)
+	value := make(valueT, len(vars))
+	for i, vart := range vars {
+		env.notePackageRef(vart)
+		if vart.HasFlag("packageVar") {
+			return packageVarLhs(env, vart, ident.Pos(), calls).read(calls)
+		} else if vart.HasFlag("package") {
+			// A 'func' is referred to directly, whether or not it is being
+			// called.
+		} else if IsCellVariable(vart) {
+			vart = calls.BuildCall("cellRef", vart.Name, CellContentsType(vart), vart)
+		}
+		value[i] = MakeReferenceNode(vart)
 	}
-	return MakeReferenceNode(vart)
+	return value
 }
 
 // && and || require conditionals because the second argument is
 // evaluated only if the first is true (&&) or false (||).
 
-func cpsAndOrExpr(binaryExpr *ast.BinaryExpr, env *envT, calls *CallsT) []NodeT {
+func cpsAndOrExpr(binaryExpr *ast.BinaryExpr, env *envT, calls *CallsT) []valueT {
 	joinVar := MakeVariable("join", nil)
 	valueVar := MakeVariable("v", types.Typ[types.Bool])
 	joinLambda := MakeLambda("c", JumpLambda, []*VariableT{valueVar})
@@ -1193,8 +1299,8 @@ func cpsAndOrExpr(binaryExpr *ast.BinaryExpr, env *envT, calls *CallsT) []NodeT 
 	secondIfTrue := makeBoolJump(joinVar, true)
 	secondIfFalse := makeBoolJump(joinVar, false)
 	secondIf := MakeCalls()
-	xCond := cpsExpr(binaryExpr.X, env, calls)[0]
-	yCond := cpsExpr(binaryExpr.Y, env, secondIf)[0]
+	xCond := cpsExpr(binaryExpr.X, env, calls)[0].single()
+	yCond := cpsExpr(binaryExpr.Y, env, secondIf)[0].single()
 
 	makeIf(yCond, secondIfTrue, secondIfFalse, nil, binaryExpr.OpPos, secondIf)
 
@@ -1206,15 +1312,17 @@ func cpsAndOrExpr(binaryExpr *ast.BinaryExpr, env *envT, calls *CallsT) []NodeT 
 		makeIf(xCond, ifTrue, secondIf, nil, binaryExpr.OpPos, calls)
 	}
 	calls.SetLast(joinLambda)
-	return []NodeT{MakeReferenceNode(valueVar)}
+	return []valueT{{MakeReferenceNode(valueVar)}}
 }
 
-func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
+// A call has a value for each of its results, each with its parts.  Its
+// arguments are the parts of its argument values, in order.
+func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 	// A call with a constant value, such as len(a) for an array 'a',
 	// does not evaluate its arguments.
 	typeAndValue := env.typeInfo.Types[callExpr]
 	if typeAndValue.Value != nil {
-		return []NodeT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
+		return []valueT{{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}}
 	}
 	if env.typeInfo.Types[callExpr.Fun].IsType() {
 		return cpsConversion(callExpr, env, calls)
@@ -1222,15 +1330,15 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	length, isArrayLength := arrayLength(callExpr, env)
 	if isArrayLength {
 		// The argument contains a call, so it is evaluated for that.
-		Erase(cpsExpr(callExpr.Args[0], env, calls)[0])
-		return []NodeT{MakeLiteral(big.NewInt(length), types.Typ[types.Int])}
+		EraseAll(cpsExpr(callExpr.Args[0], env, calls)[0])
+		return []valueT{{MakeLiteral(big.NewInt(length), types.Typ[types.Int])}}
 	}
 	// The called expression, including a method's receiver, comes first,
 	// as any calls in it are before those in the arguments.
 	fun, object := cpsCalledExpr(callExpr.Fun, env, calls)
 	args := cpsArguments(callExpr.Args, env, calls)
 	if object != nil {
-		args = append([]NodeT{object}, args...)
+		args = append([]valueT{object}, args...)
 	}
 	var resultTypes []types.Type
 	switch resultType := env.typeInfo.Types[callExpr].Type.(type) {
@@ -1241,22 +1349,24 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	default:
 		resultTypes = []types.Type{resultType}
 	}
-	resultVars := make([]*VariableT, len(resultTypes))
-	results := make([]NodeT, len(resultTypes))
+	resultVars := []*VariableT{}
+	results := make([]valueT, len(resultTypes))
 	for i, typ := range resultTypes {
-		resultVars[i] = MakeVariable("v", typ)
-		results[i] = MakeReferenceNode(resultVars[i])
+		vars := env.makePartVars("v", typ)
+		resultVars = append(resultVars, vars...)
+		results[i] = references(vars)
 	}
 	var primop any
 	funRef, isRef := fun.(*ReferenceNodeT)
 	if isRef {
 		primop = funRef.Variable.Flags["primop"]
 	}
+	inputs := flatten(args)
 	if primop == nil {
-		args = append([]NodeT{fun}, args...)
+		inputs = append([]NodeT{fun}, inputs...)
 		primop = LookupPrimop("procCall")
 	}
-	calls.AddCall(primop.(PrimopT), resultVars, args)
+	calls.AddCall(primop.(PrimopT), resultVars, inputs)
 	calls.SetLastSource(callExpr.Lparen)
 	return results
 }
@@ -1270,33 +1380,37 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 // nil of type T, which findNilTypes gives the 'nil'.  [N]T(s), for a
 // slice s, copies s's first N elements into a new array with
 // sliceToArray.  Other conversions are not supported.
-func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
+func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 	target := env.typeInfo.Types[callExpr].Type
 	valueType := env.typeInfo.Types[callExpr.Args[0]].Type
 	unsupported := func() {
 		panic(fmt.Sprintf("conversion from %s to %s is not supported at %s",
 			valueType, target, source(callExpr.Pos())))
 	}
+	// Changing only the type: a 'let' of the value's parts to new
+	// variables, of the parts of the target type.
+	retype := func(value valueT) []valueT {
+		results := env.makePartVars("v", target)
+		calls.AddPrimopVarsCall("let", results, value...)
+		return []valueT{references(results)}
+	}
 	if env.typeInfo.Types[callExpr.Args[0]].IsNil() {
-		value := cpsArguments(callExpr.Args, env, calls)[0]
-		result := calls.BuildCall("let", "v", target, value)
-		return []NodeT{MakeReferenceNode(result)}
+		return retype(cpsArguments(callExpr.Args, env, calls)[0])
 	}
 	_, isArray := target.Underlying().(*types.Array)
 	_, isSlice := valueType.Underlying().(*types.Slice)
 	if isArray && isSlice {
 		value := cpsArguments(callExpr.Args, env, calls)[0]
-		return makeExprCall("sliceToArray", callExpr.Lparen, callExpr, env, calls, value)
+		return makeExprCall("sliceToArray", callExpr.Lparen, callExpr, env, calls, value...)
 	}
 	if isStringType(target) || isStringType(valueType) {
 		value := cpsArguments(callExpr.Args, env, calls)[0]
 		if isStringType(target) && isStringType(valueType) {
-			result := calls.BuildCall("let", "v", target, value)
-			return []NodeT{MakeReferenceNode(result)}
+			return retype(value)
 		} else if isStringType(target) && isByteSlice(valueType) {
-			return makeExprCall("bytesToString", callExpr.Lparen, callExpr, env, calls, value)
+			return makeExprCall("bytesToString", callExpr.Lparen, callExpr, env, calls, value...)
 		} else if isByteSlice(target) && isStringType(valueType) {
-			return makeExprCall("stringToBytes", callExpr.Lparen, callExpr, env, calls, value)
+			return makeExprCall("stringToBytes", callExpr.Lparen, callExpr, env, calls, value...)
 		}
 		unsupported()
 	}
@@ -1304,7 +1418,7 @@ func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []NodeT {
 	if !isBasic {
 		unsupported()
 	}
-	value := cpsArguments(callExpr.Args, env, calls)[0]
+	value := cpsArguments(callExpr.Args, env, calls)[0].single()
 	// byte and rune are aliases for uint8 and int32, and go/types gives
 	// their types their own names.
 	primop := types.Typ[basic.Kind()].Name()
@@ -1388,18 +1502,19 @@ func derefArrayPointer(value NodeT, typ types.Type, calls *CallsT) (NodeT, types
 	return MakeReferenceNode(arrayVar), elem
 }
 
-func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
+// The called procedure, and, for a method call, the receiver.
+func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, valueT) {
 	expr = cleanExpr(expr, env) // remove any parens or type parameters
 	switch x := expr.(type) {
 	case *ast.Ident:
-		return cpsIdent(x, true, env, calls), nil
+		return cpsIdent(x, true, env, calls).single(), nil
 	case *ast.SelectorExpr:
 		selection := env.typeInfo.Selections[x]
 		if selection != nil {
 			switch selection.Kind() {
 			case types.FieldVal:
 				// calling a function stored in a field
-				return cpsExpr(expr, env, calls)[0], nil
+				return cpsExpr(expr, env, calls)[0].single(), nil
 			case types.MethodVal:
 				return cpsMethodCall(x, selection, env, calls)
 			case types.MethodExpr:
@@ -1413,15 +1528,15 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, NodeT) {
 		if !isQualifiedIdent(x, env) {
 			panic(fmt.Sprintf("unrecognized called selector expression at %s", source(x.Pos())))
 		}
-		return cpsIdent(x.Sel, true, env, calls), nil
+		return cpsIdent(x.Sel, true, env, calls).single(), nil
 	}
-	return cpsExpr(expr, env, calls)[0], nil
+	return cpsExpr(expr, env, calls)[0].single(), nil
 }
 
 // x.m(...), where 'm' is a method of x's type, or of the type of a field
 // embedded in it.  The method is a procedure whose first argument is
 // the receiver, which is returned along with the procedure.
-func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, NodeT) {
+func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, valueT) {
 	if IsErrorType(env.typeInfo.Types[x.X].Type) {
 		return cpsErrorMethodCall(x, selection, env, calls)
 	}
@@ -1432,7 +1547,7 @@ func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, c
 	}
 	receiver := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
 	typ := env.typeInfo.Types[x.X].Type
-	receiver = methodReceiver(receiver, typ, selection, x.Sel.Pos(), calls)
+	receiver = methodReceiver(env, receiver, typ, selection, x.Sel.Pos(), calls)
 	env.notePackageRef(vart)
 	return MakeReferenceNode(vart), receiver
 }
@@ -1442,16 +1557,17 @@ func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, c
 // on the selection's path, and then has its address taken, or a pointer
 // followed, to match the method's receiver type.
 func methodReceiver(
-	receiver NodeT,
+	env *envT,
+	receiver valueT,
 	typ types.Type,
 	selection *types.Selection,
 	pos token.Pos,
 	calls *CallsT,
-) NodeT {
+) valueT {
 	method := selection.Obj().(*types.Func)
 	path := selection.Index()
 	if 1 < len(path) {
-		lhs := cpsFieldPath(receiver, typ, path[:len(path)-1], pos, calls)
+		lhs := cpsFieldPath(env, receiver.single(), typ, path[:len(path)-1], pos, calls)
 		receiver, typ = lhs.read(calls), lhs.valueType()
 	}
 	recvType := method.Signature().Recv().Type()
@@ -1466,16 +1582,18 @@ func methodReceiver(
 			panic(fmt.Sprintf("pointer methods of non-struct types are not supported at %s",
 				source(pos)))
 		}
-		pointerVar := calls.BuildCall("aggregateToPointer", "v", recvType, receiver)
+		pointerVar := calls.BuildCall("aggregateToPointer", "v", recvType, receiver.single())
 		calls.SetLastSource(pos)
-		receiver = MakeReferenceNode(pointerVar)
+		receiver = valueT{MakeReferenceNode(pointerVar)}
 	} else {
 		// Don't want the pointer, so dereference it.
 		primop := "pointerRef"
 		if isAggregateType(pointer.Elem()) {
 			primop = "pointerToAggregate"
 		}
-		receiver = MakeReferenceNode(calls.BuildCall(primop, "v", pointer.Elem(), receiver))
+		valueVars := env.makePartVars("v", pointer.Elem())
+		calls.AddPrimopVarsCall(primop, valueVars, receiver.single())
+		receiver = references(valueVars)
 		calls.SetLastSource(pos)
 	}
 	return receiver
@@ -1487,7 +1605,8 @@ func methodReceiver(
 // receiver.  methodValue's simplifier turns calls to it into calls to
 // the method.
 func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) NodeT {
-	fun, receiver := cpsMethodCall(x, selection, env, calls)
+	fun, receiverValue := cpsMethodCall(x, selection, env, calls)
+	receiver := receiverValue.single()
 	receiver = freshAggregateCopy(receiver, receiver.(*ReferenceNodeT).Variable.Type, calls)
 	value := calls.BuildCall("methodValue", x.Sel.Name, selection.Type(), fun, receiver)
 	calls.SetLastSource(x.Sel.Pos())
@@ -1523,13 +1642,13 @@ func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, isCalled boo
 		forwarder = MakeVariable(name, selection.Type())
 		forwarder.Flags["package"] = true
 		env.madeProcs[name] = forwarder
-		proc := makeForwarder(name, selection.Type().(*types.Signature), x.Sel.Pos(),
-			func(params []NodeT, calls *CallsT) (NodeT, []NodeT) {
+		proc := makeForwarder(env, name, selection.Type().(*types.Signature), x.Sel.Pos(),
+			func(params []valueT, calls *CallsT) (NodeT, []valueT) {
 				receiver := params[0]
 				if !isMethodReceiver {
-					receiver = methodReceiver(receiver, selection.Recv(), selection, x.Sel.Pos(), calls)
+					receiver = methodReceiver(env, receiver, selection.Recv(), selection, x.Sel.Pos(), calls)
 				}
-				return MakeReferenceNode(vart), append([]NodeT{receiver}, params[1:]...)
+				return MakeReferenceNode(vart), append([]valueT{receiver}, params[1:]...)
 			})
 		Push(&env.newMadeProcs, madeProcT{forwarder, proc})
 	}
@@ -1543,23 +1662,24 @@ type madeProcT struct {
 }
 
 // Returns a procedure named 'name', of type 'sig', that calls a
-// procedure and returns its results.  'call' is given references to the procedure's
-// parameters, and returns the procedure to call and its arguments,
-// adding any calls it needs to 'calls'.  Aggregate parameters are not
-// copied, as the called procedure copies them.
+// procedure and returns its results.  'call' is given references to the
+// procedure's parameters, and returns the procedure to call and its
+// arguments, adding any calls it needs to 'calls'.  Aggregate parameters
+// are not copied, as the called procedure copies them.
 func makeForwarder(
+	env *envT,
 	name string,
 	sig *types.Signature,
 	pos token.Pos,
-	call func(params []NodeT, calls *CallsT) (NodeT, []NodeT),
+	call func(params []valueT, calls *CallsT) (NodeT, []valueT),
 ) *CallNodeT {
-	contVar := MakeVariable("c", sig.Results())
+	contVar := MakeVariable("c", env.partsTuple(sig.Results()))
 	vars := []*VariableT{contVar}
-	params := []NodeT{}
-	for i := range sig.Params().Len() {
-		param := MakeVariable("p", sig.Params().At(i).Type())
-		Push(&vars, param)
-		Push(&params, NodeT(MakeReferenceNode(param)))
+	params := make([]valueT, sig.Params().Len())
+	for i := range params {
+		paramVars := env.makePartVars("p", sig.Params().At(i).Type())
+		vars = append(vars, paramVars...)
+		params[i] = references(paramVars)
 	}
 	lambda := MakeLambda(name, ProcLambda, vars)
 	calls := MakeCalls()
@@ -1567,11 +1687,11 @@ func makeForwarder(
 	results := []any{contVar}
 	resultVars := []*VariableT{}
 	for i := range sig.Results().Len() {
-		result := MakeVariable("v", sig.Results().At(i).Type())
-		Push(&resultVars, result)
-		Push(&results, any(MakeReferenceNode(result)))
+		vars := env.makePartVars("v", sig.Results().At(i).Type())
+		resultVars = append(resultVars, vars...)
+		results = append(results, anyNodes(references(vars))...)
 	}
-	calls.AddCall(LookupPrimop("procCall"), resultVars, append([]NodeT{fun}, args...))
+	calls.AddCall(LookupPrimop("procCall"), resultVars, append([]NodeT{fun}, flatten(args)...))
 	calls.SetLastSource(pos)
 	calls.BuildFinalCall("return", 0, results...)
 	calls.AddFirst(lambda)
@@ -1586,22 +1706,24 @@ func makeExprCall(primop string,
 	expr ast.Expr,
 	env *envT,
 	calls *CallsT,
-	inputs ...NodeT) []NodeT {
-
+	inputs ...NodeT,
+) []valueT {
 	return makeExprTypeCall(primop, source, env.typeInfo.Types[expr].Type, env, calls, inputs...)
 }
 
+// The inputs are the parts of the primop's argument values, and the
+// result has a variable for each part of 'resultType'.
 func makeExprTypeCall(primop string,
 	pos token.Pos,
 	resultType types.Type,
 	env *envT,
 	calls *CallsT,
-	inputs ...NodeT) []NodeT {
-
-	result := MakeVariable("v", resultType)
-	calls.AddPrimopVarsCall(primop, []*VariableT{result}, inputs...)
+	inputs ...NodeT,
+) []valueT {
+	results := env.makePartVars("v", resultType)
+	calls.AddPrimopVarsCall(primop, results, inputs...)
 	calls.SetLastSource(pos)
-	return []NodeT{MakeReferenceNode(result)}
+	return []valueT{references(results)}
 }
 
 //----------------------------------------------------------------
@@ -1612,8 +1734,8 @@ func makeExprTypeCall(primop string,
 //  - both, for operators like += and ++
 
 type LhsT interface {
-	read(calls *CallsT) NodeT
-	write(value NodeT, calls *CallsT)
+	read(calls *CallsT) valueT
+	write(value valueT, calls *CallsT)
 	valueType() types.Type
 }
 
@@ -1627,27 +1749,30 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 	astNode = ast.Unparen(astNode) // remove any parens
 	switch x := astNode.(type) {
 	case *ast.Ident:
-		vart := env.lookupVar(x)
+		vars := env.lookupVars(x)
 		isNew := false
-		if vart == nil {
+		if vars == nil {
 			if !newOkay {
 				panic(fmt.Sprintf("unbound variable %s", x.Name))
 			}
-			vart = env.bindLocalVar(x)
+			vars = env.bindLocalVar(x)
 			isNew = true
 		}
-		if IsCellVariable(vart) {
-			return &PointerLhsT{"cellRef", "cellSet", vart, x.NamePos, isNew}
-		} else if vart.HasFlag("packageVar") {
-			return packageVarLhs(vart, x.NamePos, calls)
-		} else if isAggregateType(vart.Type) {
-			// The variable is the aggregate's value; see bindLocalVar.
-			return &PointerLhsT{"", "", vart, x.NamePos, isNew}
-		} else {
-			panic("non-cell variable in LHS")
+		if len(vars) == 1 {
+			if vars[0].HasFlag("packageVar") {
+				return packageVarLhs(env, vars[0], x.NamePos, calls)
+			} else {
+				return localVarLhs(env, vars[0], x.NamePos, isNew)
+			}
 		}
+		parts := make([]LhsT, len(vars))
+		for i, vart := range vars {
+			parts[i] = localVarLhs(env, vart, x.NamePos, isNew)
+		}
+		return &partsLhsT{parts, env.typeInfo.ObjectOf(x).Type()}
 	case *ast.IndexExpr:
-		values := cpsArguments([]ast.Expr{x.X, x.Index}, env, calls)
+		args := cpsArguments([]ast.Expr{x.X, x.Index}, env, calls)
+		values := []NodeT{args[0].single(), args[1].single()}
 		var xType types.Type
 		values[0], xType = derefArrayPointer(values[0], env.typeInfo.Types[x.X].Type, calls)
 		var indexPrimop string
@@ -1683,7 +1808,7 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		pointerVar := MakeVariable("v", pointerType)
 		calls.BuildVarCall(indexPrimop, pointerVar, values[0], values[1])
 		calls.SetLastSource(x.Lbrack)
-		return &PointerLhsT{readPrimop, "pointerSet", pointerVar, x.Lbrack, false}
+		return &PointerLhsT{env, readPrimop, "pointerSet", pointerVar, x.Lbrack, false}
 	case *ast.SelectorExpr:
 		if isQualifiedIdent(x, env) {
 			// A variable of another package.
@@ -1691,7 +1816,7 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		}
 		return cpsFieldLhs(x, env, calls)
 	case *ast.StarExpr:
-		pointer := cpsExpr(x.X, env, calls)[0]
+		pointer := cpsExpr(x.X, env, calls)[0].single()
 		pointerType := env.typeInfo.Types[x.X].Type
 		valueType := pointerType.Underlying().(*types.Pointer).Elem()
 		if isAggregateType(valueType) {
@@ -1699,11 +1824,11 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 			valueVar := MakeVariable("v", valueType)
 			calls.BuildVarCall("pointerToAggregate", valueVar, pointer)
 			calls.SetLastSource(x.Star)
-			return &PointerLhsT{"", "pointerSet", valueVar, x.Star, false}
+			return &PointerLhsT{env, "", "pointerSet", valueVar, x.Star, false}
 		}
 		pointerVar := MakeVariable("v", pointerType)
 		calls.BuildVarCall("let", pointerVar, pointer)
-		return &PointerLhsT{"pointerRef", "pointerSet", pointerVar, x.Star, false}
+		return &PointerLhsT{env, "pointerRef", "pointerSet", pointerVar, x.Star, false}
 	default:
 		panic(fmt.Sprintf("unrecognized LHS %T %+v", astNode, astNode))
 	}
@@ -1720,13 +1845,13 @@ func cpsFieldLhs(x *ast.SelectorExpr, env *envT, calls *CallsT) LhsT {
 	if selection == nil || selection.Kind() != types.FieldVal {
 		panic(fmt.Sprintf("unsupported selector expression at %s", source(x.Pos())))
 	}
-	value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
-	return cpsFieldPath(value, env.typeInfo.Types[x.X].Type, selection.Index(), x.Sel.Pos(), calls)
+	value := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
+	return cpsFieldPath(env, value, env.typeInfo.Types[x.X].Type, selection.Index(), x.Sel.Pos(), calls)
 }
 
 // The L-value at the end of a path of field indexes starting from
 // 'value', of type 'typ'.
-func cpsFieldPath(value NodeT, typ types.Type, path []int, pos token.Pos, calls *CallsT) LhsT {
+func cpsFieldPath(env *envT, value NodeT, typ types.Type, path []int, pos token.Pos, calls *CallsT) LhsT {
 	for i, fieldIndex := range path {
 		pointer, isPointer := typ.Underlying().(*types.Pointer)
 		if isPointer {
@@ -1746,16 +1871,16 @@ func cpsFieldPath(value NodeT, typ types.Type, path []int, pos token.Pos, calls 
 		pointerVar := MakeVariable("v", pointerType)
 		calls.BuildVarCall("fieldPointer", pointerVar, value, index)
 		calls.SetLastSource(pos)
-		lhs := &PointerLhsT{readPrimop, "pointerSet", pointerVar, pos, false}
+		lhs := &PointerLhsT{env, readPrimop, "pointerSet", pointerVar, pos, false}
 		if i == len(path)-1 {
 			return lhs
 		}
-		value, typ = lhs.read(calls), fieldType
+		value, typ = lhs.read(calls).single(), fieldType
 	}
 	panic("empty selection path")
 }
 
-func assignCells(lhss []ast.Expr, values []NodeT, newOkay bool, env *envT, calls *CallsT) {
+func assignCells(lhss []ast.Expr, values []valueT, newOkay bool, env *envT, calls *CallsT) {
 	if len(lhss) != len(values) {
 		panic(fmt.Sprintf("wrong number of values in assignment %d != %d", len(lhss), len(values)))
 	}
@@ -1763,12 +1888,50 @@ func assignCells(lhss []ast.Expr, values []NodeT, newOkay bool, env *envT, calls
 		switch x := lhs.(type) {
 		case *ast.Ident:
 			if x.Name == "_" {
-				Erase(values[i])
+				EraseAll(values[i])
 				continue
 			}
 		}
 		cpsLhs(lhs, newOkay, env, calls).write(values[i], calls)
 	}
+}
+
+// The location of the local variable 'vart', which is a cell, or, for
+// an aggregate, the aggregate's value.
+func localVarLhs(env *envT, vart *VariableT, pos token.Pos, isNew bool) LhsT {
+	if IsCellVariable(vart) {
+		return &PointerLhsT{env, "cellRef", "cellSet", vart, pos, isNew}
+	} else if isAggregateType(vart.Type) {
+		// The variable is the aggregate's value; see bindLocalVar.
+		return &PointerLhsT{env, "", "", vart, pos, isNew}
+	} else {
+		panic("non-cell variable in LHS")
+	}
+}
+
+// The location of a local variable of a type with several parts, each
+// of which has its own location (see bindLocalVar).
+type partsLhsT struct {
+	parts []LhsT
+	typ   types.Type
+}
+
+func (lhs *partsLhsT) read(calls *CallsT) valueT {
+	value := make(valueT, len(lhs.parts))
+	for i, part := range lhs.parts {
+		value[i] = part.read(calls).single()
+	}
+	return value
+}
+
+func (lhs *partsLhsT) write(value valueT, calls *CallsT) {
+	for i, part := range lhs.parts {
+		part.write(valueT{value[i]}, calls)
+	}
+}
+
+func (lhs *partsLhsT) valueType() types.Type {
+	return lhs.typ
 }
 
 // An LHS where the location is a single variable, which so
@@ -1781,8 +1944,11 @@ func assignCells(lhss []ast.Expr, values []NodeT, newOkay bool, env *envT, calls
 // aggregate (a[i] when 'a' is an array of arrays) the reference is the
 // part's address, which is what lets a[i][j] be an L-value.  Writing
 // an aggregate copies it, into the one already in the location, or,
-// for a new variable, into a new one.
+// for a new variable, into a new one.  A value with several parts is
+// read with one output for each part, and written with one input for
+// each.
 type PointerLhsT struct {
+	env         *envT
 	readPrimop  string // "" if 'pointer' is the value, for an aggregate part
 	writePrimop string
 	pointer     *VariableT
@@ -1790,31 +1956,32 @@ type PointerLhsT struct {
 	isNew       bool // the location is a variable being defined
 }
 
-func (lhs *PointerLhsT) read(calls *CallsT) NodeT {
+func (lhs *PointerLhsT) read(calls *CallsT) valueT {
 	node := MakeReferenceNode(lhs.pointer)
 	if lhs.readPrimop == "" {
-		return node
+		return valueT{node}
 	}
-	valueVar := MakeVariable(lhs.pointer.Name, lhs.valueType())
-	calls.BuildVarCall(lhs.readPrimop, valueVar, node)
+	valueVars := lhs.env.makePartVars(lhs.pointer.Name, lhs.valueType())
+	calls.AddPrimopVarsCall(lhs.readPrimop, valueVars, node)
 	calls.SetLastSource(lhs.source)
-	return MakeReferenceNode(valueVar)
+	return references(valueVars)
 }
 
-func (lhs *PointerLhsT) write(value NodeT, calls *CallsT) {
+func (lhs *PointerLhsT) write(value valueT, calls *CallsT) {
 	if isAggregateType(lhs.valueType()) {
+		node := value.single()
 		if lhs.isNew {
 			// A new aggregate variable, bound to a copy.
-			value = freshAggregateCopy(value, lhs.valueType(), calls)
-			calls.BuildVarCall("let", lhs.pointer, value)
+			node = freshAggregateCopy(node, lhs.valueType(), calls)
+			calls.BuildVarCall("let", lhs.pointer, node)
 			return
 		} else {
-			calls.BuildNoOutputCall("copyAggregate", lhs.read(calls), value)
+			calls.BuildNoOutputCall("copyAggregate", lhs.read(calls).single(), node)
 			calls.SetLastSource(lhs.source)
 			return
 		}
 	}
-	calls.BuildNoOutputCall(lhs.writePrimop, lhs.pointer, value)
+	calls.BuildNoOutputCall(lhs.writePrimop, append([]any{lhs.pointer}, anyNodes(value)...)...)
 }
 
 // Arrays and structs.  Slices and strings are not aggregates: a

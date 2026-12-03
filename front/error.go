@@ -33,7 +33,7 @@ func IsErrorType(typ types.Type) bool {
 // err.Error(), for an 'err' of Go's built-in error type, which is the
 // errorMessage primop.  Like cpsMethodCall, it returns the procedure,
 // here the primop, and the receiver.
-func cpsErrorMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, NodeT) {
+func cpsErrorMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, valueT) {
 	primop := LookupPrimop("errorMessage")
 	if primop == nil {
 		panic(fmt.Sprintf("the error method %s is not supported at %s", x.Sel.Name, source(x.Pos())))

@@ -47,12 +47,21 @@ type FrontEndT struct {
 	Values map[*VariableT]ast.Expr
 	// The identifiers that declare package variables, for (init).
 	varIdents map[types.Object]*ast.Ident
+	// The parts of a value of a type, which are the types of the CPS
+	// values that represent it, in order, such as the data pointer, the
+	// length and the capacity of a slice.  Most types have one part, the
+	// type itself.  A local variable has a variable for each part, as do
+	// a procedure's parameters and results and a primop's inputs and
+	// outputs.
+	parts func(types.Type) []types.Type
 }
 
-func MakeFrontEnd(builtinPackages []string, buildTags []string) *FrontEndT {
+// 'parts' gives the parts of a value of a type (see FrontEndT.parts).
+func MakeFrontEnd(builtinPackages []string, buildTags []string, parts func(types.Type) []types.Type) *FrontEndT {
 	buildContext := build.Default
 	buildContext.BuildTags = buildTags
 	return &FrontEndT{
+		parts:           parts,
 		defaultImporter: importer.Default().(types.ImporterFrom),
 		buildContext:    buildContext,
 		builtinPackages: builtinPackages,
@@ -411,7 +420,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 	roots []*VariableT,
 	debug bool,
 ) ([]*VariableT, []*CallNodeT) {
-	env := MakeEnv(frontEnd.TypesInfo, frontEnd.Bindings)
+	env := MakeEnv(frontEnd.TypesInfo, frontEnd.Bindings, frontEnd.parts)
 	vars := []*VariableT{}
 	vals := []*CallNodeT{}
 	converted := NewSet[*VariableT]()

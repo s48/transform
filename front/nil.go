@@ -204,7 +204,7 @@ func setElementNilTypes(
 
 // The value of a 'nil' of type 'typ' is the type's zero value.  The
 // only interface type allowed is Go's built-in error (see error.go).
-func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) NodeT {
+func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) valueT {
 	typ := env.nilTypes[ident]
 	if typ == nil {
 		panic("the type of nil is not known at " + source(ident.Pos()))
@@ -221,7 +221,7 @@ func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) NodeT {
 
 // x == nil or x != nil, for a slice x, compares the slice's data
 // pointer with nil.
-func cpsSliceNilComparison(x *ast.BinaryExpr, env *envT, calls *CallsT) ([]NodeT, bool) {
+func cpsSliceNilComparison(x *ast.BinaryExpr, env *envT, calls *CallsT) ([]valueT, bool) {
 	if x.Op != token.EQL && x.Op != token.NEQ {
 		return nil, false
 	}
@@ -235,10 +235,10 @@ func cpsSliceNilComparison(x *ast.BinaryExpr, env *envT, calls *CallsT) ([]NodeT
 	if !isSlice {
 		return nil, false
 	}
-	value := cpsArguments([]ast.Expr{slice}, env, calls)[0]
+	value := cpsArguments([]ast.Expr{slice}, env, calls)[0].single()
 	pointerType := types.NewPointer(sliceType.Elem())
 	zero := MakeLiteral(big.NewInt(0), types.Typ[types.Int])
-	data := makeExprTypeCall("slicePointer", x.OpPos, pointerType, env, calls, value, zero)[0]
-	null := makeExprTypeCall("defaultValue", x.OpPos, pointerType, env, calls)[0]
+	data := makeExprTypeCall("slicePointer", x.OpPos, pointerType, env, calls, value, zero)[0].single()
+	null := makeExprTypeCall("defaultValue", x.OpPos, pointerType, env, calls)[0].single()
 	return makeExprCall(x.Op.String(), x.OpPos, x, env, calls, data, null), true
 }

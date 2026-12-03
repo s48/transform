@@ -26,15 +26,15 @@ import (
 // functions.
 
 // The location of the package variable 'vart'.
-func packageVarLhs(vart *VariableT, pos token.Pos, calls *CallsT) *PointerLhsT {
+func packageVarLhs(env *envT, vart *VariableT, pos token.Pos, calls *CallsT) *PointerLhsT {
 	if isAggregateType(vart.Type) {
 		address := calls.BuildCall("packageAddress", vart.Name, vart.Type, vart)
 		calls.SetLastSource(pos)
-		return &PointerLhsT{"", "", address, pos, false}
+		return &PointerLhsT{env, "", "", address, pos, false}
 	}
 	address := calls.BuildCall("packageAddress", vart.Name, types.NewPointer(vart.Type), vart)
 	calls.SetLastSource(pos)
-	return &PointerLhsT{"pointerRef", "pointerSet", address, pos, false}
+	return &PointerLhsT{env, "pointerRef", "pointerSet", address, pos, false}
 }
 
 // A package variable and the value it starts with: a literal, or nil
