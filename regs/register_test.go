@@ -1,7 +1,7 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package regs
 
 import (
 	"math/rand"

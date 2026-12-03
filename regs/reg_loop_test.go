@@ -1,12 +1,13 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package regs
 
 import (
 	"slices"
 	"testing"
 
+	"github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -36,15 +37,15 @@ func TestLoopLinks(t *testing.T) {
 	for i, block := range blocks {
 		switch i {
 		case 0:
-			block.addTestCall(nil, EarlyRegUse, vars, LateRegUse)
+			block.addTestCall(nil, cps.EarlyRegUse, vars, cps.LateRegUse)
 		case 3:
-			block.addTestCall([]*VariableT{inner}, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall([]*cps.VariableT{inner}, cps.EarlyRegUse, nil, cps.LateRegUse)
 		case 4:
-			block.addTestCall([]*VariableT{outer}, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall([]*cps.VariableT{outer}, cps.EarlyRegUse, nil, cps.LateRegUse)
 		case 5:
-			block.addTestCall(vars, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 		default:
-			block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 		}
 	}
 	index := 0
@@ -55,7 +56,7 @@ func TestLoopLinks(t *testing.T) {
 	}
 	setTestRegisters(8)
 	alloc := &allocatorT{
-		allVars:          util.NewSet[*VariableT](),
+		allVars:          util.NewSet[*cps.VariableT](),
 		numProgramPoints: index,
 	}
 	alloc.makeLinks(blocks)
@@ -105,7 +106,7 @@ func TestLoopLinks(t *testing.T) {
 		}
 		ends := []*linkT{}
 		for _, j := range next[i] {
-			Push(&ends, blocks[j].liveLinks[inner].link)
+			cps.Push(&ends, blocks[j].liveLinks[inner].link)
 		}
 		if !slices.Equal(link.ends, ends) {
 			t.Errorf("end link in block %d has the wrong ends", i)

@@ -1,11 +1,13 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package backend
 
 import (
 	"fmt"
 	"go/types"
+
+	"github.com/s48/transform/cps"
 )
 
 // Escape analysis: finding the objects made by 'new' that a back end
@@ -72,7 +74,7 @@ const EscapingParamsFlag = "escapingParams"
 // object of their own.  RefersToInputData returns true if 'call's
 // outputs may refer to the data of its i'th input.
 type RefersToInputDataT interface {
-	RefersToInputData(call *CallNodeT, i int) bool
+	RefersToInputData(call *cps.CallNodeT, i int) bool
 }
 
 // Implemented by primops that store an address as the data of a new
@@ -82,7 +84,7 @@ type RefersToInputDataT interface {
 // that 'call' stores its i'th input in, or -1 if it isn't stored that
 // way.
 type StoresInInputT interface {
-	StoredInInput(call *CallNodeT, i int) int
+	StoredInInput(call *cps.CallNodeT, i int) int
 }
 
 // Implemented by the procedure-call primop.  For a call to a procedure
@@ -90,13 +92,13 @@ type StoresInInputT interface {
 // parameters escape, and nil for any other call.  Parameter i is input
 // i+1 of the call, after the procedure.
 type EscapingParamsT interface {
-	EscapingParams(call *CallNodeT) []bool
+	EscapingParams(call *cps.CallNodeT) []bool
 }
 
 // How a value that may not escape is used.
 type valueLinkT struct {
-	source        *CallNodeT // the call to 'new', nil for a parameter
-	valueUseCount int        // the parameters that it is passed to
+	source        *cps.CallNodeT // the call to 'new', nil for a parameter
+	valueUseCount int            // the parameters that it is passed to
 	escapes       bool
 	// For a parameter, the values passed to it.
 	valueSources []*valueLinkT
@@ -104,14 +106,14 @@ type valueLinkT struct {
 
 type escapeAnalysisT struct {
 	// The package's procedures, by their variables.
-	procs map[*VariableT]*CallNodeT
+	procs map[*cps.VariableT]*cps.CallNodeT
 	// The values: the objects made by 'new', in the order found, and by
 	// their output variables, and the parameters.
 	objects    []*valueLinkT
-	newObjects map[*VariableT]*valueLinkT
-	params     map[*VariableT]*valueLinkT
+	newObjects map[*cps.VariableT]*valueLinkT
+	params     map[*cps.VariableT]*valueLinkT
 	// The parameters whose references have yet to be checked.
-	pending []*VariableT
+	pending []*cps.VariableT
 	// Why each value that escapes does, for debugging.
 	reasons map[*valueLinkT]string
 }
@@ -121,11 +123,11 @@ type escapeAnalysisT struct {
 // objects can be in their procedures' frames, and EscapingParamsFlag on
 // 'vars', the procedures' variables.  If 'debug' is true it prints what
 // it finds.
-func FindEscapes(vars []*VariableT, procs []*CallNodeT, debug bool) {
+func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
 	analysis := &escapeAnalysisT{
-		procs:      map[*VariableT]*CallNodeT{},
-		newObjects: map[*VariableT]*valueLinkT{},
-		params:     map[*VariableT]*valueLinkT{},
+		procs:      map[*cps.VariableT]*cps.CallNodeT{},
+		newObjects: map[*cps.VariableT]*valueLinkT{},
+		params:     map[*cps.VariableT]*valueLinkT{},
 		reasons:    map[*valueLinkT]string{},
 	}
 	for i, vart := range vars {
@@ -134,16 +136,16 @@ func FindEscapes(vars []*VariableT, procs []*CallNodeT, debug bool) {
 	// All of the objects are found first, as they may be stored in
 	// each other.
 	for _, proc := range procs {
-		var find func(call *CallNodeT)
-		find = func(call *CallNodeT) {
+		var find func(call *cps.CallNodeT)
+		find = func(call *cps.CallNodeT) {
 			if call.Primop != nil && call.Primop.Name() == "new" {
 				link := &valueLinkT{source: call}
 				analysis.objects = append(analysis.objects, link)
 				analysis.newObjects[call.Outputs[0]] = link
 			}
 			for _, input := range call.Inputs {
-				if IsCallNode(input) {
-					find(input.(*CallNodeT))
+				if cps.IsCallNode(input) {
+					find(input.(*cps.CallNodeT))
 				}
 			}
 			for _, next := range call.Next {
@@ -223,7 +225,7 @@ func (analysis *escapeAnalysisT) propagate() {
 
 // Checks the references to 'value', which is the value of 'link', or a
 // pointer into it, and is made in, or is a parameter of, 'proc'.
-func (analysis *escapeAnalysisT) checkReferences(value *VariableT, link *valueLinkT, proc *CallNodeT) {
+func (analysis *escapeAnalysisT) checkReferences(value *cps.VariableT, link *valueLinkT, proc *cps.CallNodeT) {
 	if link.escapes {
 		return
 	}
@@ -240,7 +242,7 @@ func (analysis *escapeAnalysisT) checkReferences(value *VariableT, link *valueLi
 // Checks 'ref', a reference to the value of 'link', or to a pointer
 // into it, which is made in, or is a parameter of, 'proc'.  Returns why
 // the value escapes, or "" if this doesn't make it escape.
-func (analysis *escapeAnalysisT) checkReference(ref *ReferenceNodeT, link *valueLinkT, proc *CallNodeT) string {
+func (analysis *escapeAnalysisT) checkReference(ref *cps.ReferenceNodeT, link *valueLinkT, proc *cps.CallNodeT) string {
 	call := ref.Parent()
 	if procOf(call) != proc {
 		return "in a nested procedure"
@@ -255,7 +257,7 @@ func (analysis *escapeAnalysisT) checkReference(ref *ReferenceNodeT, link *value
 	case "jump":
 		return "passed to a jump"
 	}
-	pointerInto, isPointerInto := primop.(PointerIntoInputT)
+	pointerInto, isPointerInto := primop.(cps.PointerIntoInputT)
 	if isPointerInto && pointerInto.PointerIntoInput(call, index) {
 		analysis.checkReferences(call.Outputs[0], link, proc)
 		return ""
@@ -279,7 +281,7 @@ func (analysis *escapeAnalysisT) checkReference(ref *ReferenceNodeT, link *value
 			}
 		}
 	}
-	inputKept, isInputKept := primop.(InputKeptT)
+	inputKept, isInputKept := primop.(cps.InputKeptT)
 	if !isInputKept {
 		return "used by " + primop.Name()
 	}
@@ -295,7 +297,7 @@ func (analysis *escapeAnalysisT) checkReference(ref *ReferenceNodeT, link *value
 // haven't been already.  If it is an argument to a procedure of a
 // package compiled earlier, it escapes only if the parameter does.
 // Returns why it escapes, or "".
-func (analysis *escapeAnalysisT) passParam(call *CallNodeT, index int, link *valueLinkT) string {
+func (analysis *escapeAnalysisT) passParam(call *cps.CallNodeT, index int, link *valueLinkT) string {
 	if index == 0 {
 		return "called"
 	}
@@ -327,7 +329,7 @@ func (analysis *escapeAnalysisT) passParam(call *CallNodeT, index int, link *val
 
 // The link for the parameter 'param', which is made, and its
 // references queued to be checked, the first time it is needed.
-func (analysis *escapeAnalysisT) paramLink(param *VariableT) *valueLinkT {
+func (analysis *escapeAnalysisT) paramLink(param *cps.VariableT) *valueLinkT {
 	link := analysis.params[param]
 	if link == nil {
 		link = &valueLinkT{}
@@ -344,7 +346,7 @@ func mayHoldAddress(typ types.Type) bool {
 	if typ == nil {
 		return false
 	}
-	_, isInteger := typ.(IntegerTypeT)
+	_, isInteger := typ.(cps.IntegerTypeT)
 	if isInteger {
 		return false
 	}
@@ -353,8 +355,8 @@ func mayHoldAddress(typ types.Type) bool {
 }
 
 // The procedure lambda that 'call' is in.
-func procOf(call *CallNodeT) *CallNodeT {
-	for call.CallType != ProcLambda {
+func procOf(call *cps.CallNodeT) *cps.CallNodeT {
+	for call.CallType != cps.ProcLambda {
 		call = call.Parent()
 	}
 	return call
@@ -362,7 +364,7 @@ func procOf(call *CallNodeT) *CallNodeT {
 
 // Prints, for each procedure, its parameters that values are passed to,
 // and the objects made in it, and whether each escapes.
-func (analysis *escapeAnalysisT) print(vars []*VariableT, procs []*CallNodeT) {
+func (analysis *escapeAnalysisT) print(vars []*cps.VariableT, procs []*cps.CallNodeT) {
 	for i, proc := range procs {
 		fmt.Printf("%s escapes:\n", vars[i].Name)
 		for _, param := range proc.Outputs[1:] {
@@ -375,7 +377,7 @@ func (analysis *escapeAnalysisT) print(vars []*VariableT, procs []*CallNodeT) {
 			if topProc(link.source) == proc {
 				output := link.source.Outputs[0]
 				fmt.Printf("  %s_%d %s: %s\n", output.Name, output.Id,
-					TheFileSet.Position(link.source.Source()), analysis.where(link, "frame"))
+					cps.TheFileSet.Position(link.source.Source()), analysis.where(link, "frame"))
 			}
 		}
 	}
@@ -393,7 +395,7 @@ func (analysis *escapeAnalysisT) where(link *valueLinkT, ok string) string {
 }
 
 // The package procedure that 'call' is in.
-func topProc(call *CallNodeT) *CallNodeT {
+func topProc(call *cps.CallNodeT) *cps.CallNodeT {
 	for call.Parent() != nil {
 		call = call.Parent()
 	}

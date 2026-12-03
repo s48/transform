@@ -220,7 +220,7 @@ func writeCallOutputs(node *CallNodeT, writer io.Writer) {
 			fmt.Fprintf(writer, "_")
 		} else {
 			fmt.Fprintf(writer, "%s_%d", variable.Name, variable.Id)
-			reg := variable.Register()
+			reg := VariableRegister(variable)
 			if reg != nil {
 				fmt.Fprintf(writer, "(%s)", reg)
 			}

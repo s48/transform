@@ -400,7 +400,7 @@ func makeCellBlock() *cellBlockT {
 		live:    util.SetT[*VariableT]{}}
 }
 
-func (block *cellBlockT) initialize(start *CallNodeT, end *CallNodeT) {
+func (block *cellBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	block.start = start
 	block.end = end
 	if start.parent != nil {
@@ -412,13 +412,13 @@ func (block *cellBlockT) initialize(start *CallNodeT, end *CallNodeT) {
 	}
 }
 
-func (block *cellBlockT) addNext(rawNext BasicBlockT) {
+func (block *cellBlockT) AddNext(rawNext BasicBlockT) {
 	next := rawNext.(*cellBlockT)
 	block.next = append(block.next, next)
 	next.previous = append(next.previous, block)
 }
 
-func (block *cellBlockT) getEnd() *CallNodeT {
+func (block *cellBlockT) GetEnd() *CallNodeT {
 	return block.end
 }
 

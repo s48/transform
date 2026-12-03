@@ -4,12 +4,13 @@
 // Liveness and loops for register allocation.  See the description at
 // the top of reg_alloc.go.
 
-package cps
+package regs
 
 import (
 	"maps"
 	"slices"
 
+	"github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -17,13 +18,13 @@ type regLoopT struct {
 	header     *regBlockT
 	parent     *regLoopT // next outer loop, if any
 	loopDepth  int
-	blocks     []*regBlockT          // including those in inner loops
-	referenced util.SetT[*VariableT] // variables bound or referenced in the loop
+	blocks     []*regBlockT              // including those in inner loops
+	referenced util.SetT[*cps.VariableT] // variables bound or referenced in the loop
 
 	// Links that cover the entire loop, for variables that are live in
 	// the loop but not referenced in it.  Variables that are not
 	// referenced in the next outer loop have their links there.
-	links map[*VariableT]*linkT
+	links map[*cps.VariableT]*linkT
 }
 
 // No loop has depth zero.
@@ -36,7 +37,7 @@ func (loop *regLoopT) depth() int {
 
 // The link for a variable that is live in this loop and is not referenced
 // either in it or in some loop that contains it, or nil if there isn't one.
-func (loop *regLoopT) link(vart *VariableT) *linkT {
+func (loop *regLoopT) link(vart *cps.VariableT) *linkT {
 	for ; loop != nil; loop = loop.parent {
 		link := loop.links[vart]
 		if link != nil {
@@ -48,7 +49,7 @@ func (loop *regLoopT) link(vart *VariableT) *linkT {
 
 // Calls the procedures with every variable that is referenced or bound in
 // the block and is in a register, in execution order.
-func (block *regBlockT) walkVars(reference func(*VariableT), bind func(*VariableT)) {
+func (block *regBlockT) walkVars(reference func(*cps.VariableT), bind func(*cps.VariableT)) {
 	for i, call := range block.calls {
 		for _, input := range getInputs(call, block.inputSpecs[i]) {
 			reference(input.variable)
@@ -63,8 +64,8 @@ func (block *regBlockT) walkVars(reference func(*VariableT), bind func(*Variable
 
 // Variables live at the end of the block, including any jump arguments
 // whose values are used.
-func (block *regBlockT) liveOut() util.SetT[*VariableT] {
-	result := util.NewSet[*VariableT]()
+func (block *regBlockT) liveOut() util.SetT[*cps.VariableT] {
+	result := util.NewSet[*cps.VariableT]()
 	for _, next := range block.next {
 		result.AddSet(next.liveIn)
 	}
@@ -83,9 +84,9 @@ func (block *regBlockT) liveOut() util.SetT[*VariableT] {
 // live only if there is eventually some other use.
 
 func findLiveIn(blocks []*regBlockT) {
-	bound := map[*regBlockT]util.SetT[*VariableT]{}
+	bound := map[*regBlockT]util.SetT[*cps.VariableT]{}
 	// Add a variable that is live within the block before it is bound.
-	addLive := func(block *regBlockT, vart *VariableT) bool {
+	addLive := func(block *regBlockT, vart *cps.VariableT) bool {
 		live := block.liveIn
 		if bound[block].Contains(vart) {
 			if !block.isOutput(vart) {
@@ -100,9 +101,9 @@ func findLiveIn(blocks []*regBlockT) {
 		return true
 	}
 	for _, block := range blocks {
-		block.liveIn = util.NewSet[*VariableT]()
-		block.liveOutputs = util.NewSet[*VariableT]()
-		bound[block] = util.NewSet[*VariableT]()
+		block.liveIn = util.NewSet[*cps.VariableT]()
+		block.liveOutputs = util.NewSet[*cps.VariableT]()
+		bound[block] = util.NewSet[*cps.VariableT]()
 		for i, call := range block.calls {
 			if call.Primop.Name() != "jump" {
 				for _, input := range getInputs(call, block.inputSpecs[i]) {
@@ -130,8 +131,8 @@ func findLiveIn(blocks []*regBlockT) {
 }
 
 // True if this is an output of the JumpLambda that starts the block.
-func (block *regBlockT) isOutput(vart *VariableT) bool {
-	return block.start.CallType == JumpLambda &&
+func (block *regBlockT) isOutput(vart *cps.VariableT) bool {
+	return block.start.CallType == cps.JumpLambda &&
 		slices.Contains(block.start.Outputs, vart)
 }
 
@@ -166,14 +167,14 @@ func findRegLoops(blocks []*regBlockT) []*regLoopT {
 		if loop == nil {
 			loop = &regLoopT{
 				header:     header,
-				referenced: util.NewSet[*VariableT](),
-				links:      map[*VariableT]*linkT{},
+				referenced: util.NewSet[*cps.VariableT](),
+				links:      map[*cps.VariableT]*linkT{},
 			}
 			loops[header] = loop
 		}
 		return loop
 	}
-	headers := FindLoopBlocks(
+	headers := cps.FindLoopBlocks(
 		blocks,
 		func(block *regBlockT) []*regBlockT { return block.next },
 		func(block *regBlockT, header *regBlockT, parent *regBlockT, depth int) {
@@ -190,14 +191,14 @@ func findRegLoops(blocks []*regBlockT) []*regLoopT {
 	for _, header := range headers {
 		loop := loops[header]
 		loop.parent = loops[parents[loop]] // nil if there is no parent
-		Push(&result, loop)
+		cps.Push(&result, loop)
 	}
 	for _, block := range blocks {
 		for loop := block.loop; loop != nil; loop = loop.parent {
-			Push(&loop.blocks, block)
+			cps.Push(&loop.blocks, block)
 			block.walkVars(
-				func(vart *VariableT) { loop.referenced.Add(vart) },
-				func(vart *VariableT) { loop.referenced.Add(vart) })
+				func(vart *cps.VariableT) { loop.referenced.Add(vart) },
+				func(vart *cps.VariableT) { loop.referenced.Add(vart) })
 		}
 	}
 	slices.SortStableFunc(result, func(x, y *regLoopT) int { return x.loopDepth - y.loopDepth })

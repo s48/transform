@@ -552,9 +552,9 @@ func leastCommonAncestor(nodes []NodeT) NodeT {
 // with the first following call that has other than one next call.
 
 type BasicBlockT interface {
-	initialize(start *CallNodeT, end *CallNodeT)
-	addNext(next BasicBlockT)
-	getEnd() *CallNodeT
+	Initialize(start *CallNodeT, end *CallNodeT)
+	AddNext(next BasicBlockT)
+	GetEnd() *CallNodeT
 }
 
 // A BasicBlockT that is not a basic block, so that an analysis can keep
@@ -564,15 +564,15 @@ type BasicBlockT interface {
 // fields back to nil when it is done, as CheckNode requires.
 type DummyBlockT struct{}
 
-func (DummyBlockT) initialize(start *CallNodeT, end *CallNodeT) {
+func (DummyBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	panic("DummyBlockT is not a basic block")
 }
 
-func (DummyBlockT) addNext(next BasicBlockT) {
+func (DummyBlockT) AddNext(next BasicBlockT) {
 	panic("DummyBlockT is not a basic block")
 }
 
-func (DummyBlockT) getEnd() *CallNodeT {
+func (DummyBlockT) GetEnd() *CallNodeT {
 	panic("DummyBlockT is not a basic block")
 }
 
@@ -596,16 +596,16 @@ func FindBasicBlocks[BB BasicBlockT](top *CallNodeT, makeBlock func() BB) []BB {
 			end = end.Next[0]
 		}
 		for _, next := range end.Next {
-			block.addNext(findBlock(next))
+			block.AddNext(findBlock(next))
 		}
-		block.initialize(start, end)
+		block.Initialize(start, end)
 		return block
 	}
 	findBlock(top)
 	for _, block := range blocks {
-		end := block.getEnd()
+		end := block.GetEnd()
 		if end.Primop.Name() == "jump" {
-			block.addNext(CalledLambda(end).Block)
+			block.AddNext(CalledLambda(end).Block)
 		}
 	}
 	return blocks
@@ -624,18 +624,18 @@ func MakeBlock() *BlockT {
 	return &BlockT{}
 }
 
-func (block *BlockT) initialize(start *CallNodeT, end *CallNodeT) {
+func (block *BlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	block.Start = start
 	block.End = end
 }
 
-func (block *BlockT) addNext(rawNext BasicBlockT) {
+func (block *BlockT) AddNext(rawNext BasicBlockT) {
 	next := rawNext.(*BlockT)
 	block.Next = append(block.Next, next)
 	next.Previous = append(next.Previous, block)
 }
 
-func (block *BlockT) getEnd() *CallNodeT {
+func (block *BlockT) GetEnd() *CallNodeT {
 	return block.End
 }
 

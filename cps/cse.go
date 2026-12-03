@@ -89,18 +89,18 @@ func makeBlock() *cseBlockT {
 	return &cseBlockT{}
 }
 
-func (block *cseBlockT) initialize(start *CallNodeT, end *CallNodeT) {
+func (block *cseBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	block.Start = start
 	block.End = end
 }
 
-func (block *cseBlockT) addNext(rawNext BasicBlockT) {
+func (block *cseBlockT) AddNext(rawNext BasicBlockT) {
 	next := rawNext.(*cseBlockT)
 	block.Next = append(block.Next, next)
 	next.Previous = append(next.Previous, block)
 }
 
-func (block *cseBlockT) getEnd() *CallNodeT {
+func (block *cseBlockT) GetEnd() *CallNodeT {
 	return block.End
 }
 

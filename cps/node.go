@@ -373,16 +373,20 @@ var TopLambda *CallNodeT
 // types.Type is an easy-to-implement interface, so it's not Go specific.
 
 type VariableT struct {
-	Name         string
-	Id           int
-	Binder       *CallNodeT
-	Refs         []*ReferenceNodeT
-	Flags        map[string]any
-	Copy         *VariableT // used when copying node trees
-	Type         types.Type
-	Source       token.Pos
-	varRegAllocT // register allocation stuff
+	Name     string
+	Id       int
+	Binder   *CallNodeT
+	Refs     []*ReferenceNodeT
+	Flags    map[string]any
+	Copy     *VariableT // used when copying node trees
+	Type     types.Type
+	Source   token.Pos
+	RegAlloc any // the register allocator's state
 }
+
+// The register assigned to a variable, for printing and evaluating code
+// after register allocation.  The register allocator replaces this.
+var VariableRegister = func(*VariableT) RegisterT { return nil }
 
 func (vart *VariableT) String() string {
 	return fmt.Sprintf("%s_%d", vart.Name, vart.Id)
@@ -453,34 +457,6 @@ func EraseVariable(vart *VariableT) {
 		panic("erasing variable with references")
 	}
 	vart.Name = "<erased>"
-}
-
-//----------------------------------------------------------------
-// Primitive operations.
-
-// Every call has a primitive operation that defines what the call does.
-
-type PrimopT interface {
-	Name() string
-	SideEffects() bool
-	Simplify(call *CallNodeT)
-	// The return values are the inputs' and outputs' register usages.
-	RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT)
-}
-
-var PrimopTable = map[string]PrimopT{}
-
-func LookupPrimop(name string) PrimopT {
-	primop := PrimopTable[name]
-	if primop == nil {
-		panic(fmt.Sprintf("no primop named '%s'", name))
-	}
-	return primop
-}
-
-// Primops that call a procedure implement this.
-type CallsProcPrimopT interface {
-	CalledProc(*CallNodeT) *CallNodeT // Proc being called.
 }
 
 //----------------------------------------------------------------------------

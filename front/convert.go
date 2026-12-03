@@ -1502,7 +1502,7 @@ func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, 
 // from an embedded field, or T is a pointer type and the method's
 // receiver is not.  A method itself is never a value, as it takes its
 // receiver where a procedure value's closure goes (see
-// cps/method_value.go).  The procedure's name is like the expression,
+// cps/base_primop.go).  The procedure's name is like the expression,
 // such as '(T).m' or '(*T).m', which no declared procedure can have.
 func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, isCalled bool, env *envT) NodeT {
 	method := selection.Obj().(*types.Func)

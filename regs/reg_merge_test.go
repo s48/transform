@@ -1,7 +1,7 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package regs
 
 import (
 	"fmt"
@@ -12,21 +12,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
 type testRegisterT struct {
-	class  *RegisterClassT
+	class  *cps.RegisterClassT
 	number int
 }
 
-func (reg *testRegisterT) SetClass(class *RegisterClassT) { reg.class = class }
-func (reg *testRegisterT) Class() *RegisterClassT         { return reg.class }
-func (reg *testRegisterT) String() string                 { return "r" + strconv.Itoa(reg.number) }
-func (reg *testRegisterT) Number() int                    { return reg.number }
+func (reg *testRegisterT) SetClass(class *cps.RegisterClassT) { reg.class = class }
+func (reg *testRegisterT) Class() *cps.RegisterClassT         { return reg.class }
+func (reg *testRegisterT) String() string                     { return "r" + strconv.Itoa(reg.number) }
+func (reg *testRegisterT) Number() int                        { return reg.number }
 
 func setTestRegisters(count int) {
-	regs := []RegisterT{}
+	regs := []cps.RegisterT{}
 	for i := range count {
 		regs = append(regs, &testRegisterT{number: i})
 	}
@@ -36,7 +37,7 @@ func setTestRegisters(count int) {
 // The blocks must be in reverse postorder.
 func newTestAllocator(blocks []*regBlockT) *allocatorT {
 	alloc := &allocatorT{
-		allVars: util.NewSet[*VariableT](),
+		allVars: util.NewSet[*cps.VariableT](),
 	}
 	index := 0
 	for _, block := range blocks {
@@ -64,7 +65,7 @@ func makeTestBlocks(next [][]int) []*regBlockT {
 	}
 	for i, nexts := range next {
 		for _, j := range nexts {
-			blocks[i].addNext(blocks[j])
+			blocks[i].AddNext(blocks[j])
 		}
 	}
 	return blocks
@@ -119,10 +120,10 @@ func checkAllocation(t *testing.T, alloc *allocatorT) {
 	}
 }
 
-func testVars(names string) []*VariableT {
-	result := []*VariableT{}
+func testVars(names string) []*cps.VariableT {
+	result := []*cps.VariableT{}
 	for i, name := range strings.Fields(names) {
-		result = append(result, &VariableT{Name: name, Id: i})
+		result = append(result, &cps.VariableT{Name: name, Id: i})
 	}
 	return result
 }
@@ -148,12 +149,12 @@ func TestMergeBranches(t *testing.T) {
 			blocks := makeTestBlocks(test.next)
 			for i, block := range blocks {
 				if i == 0 {
-					block.addTestCall(nil, EarlyRegUse, vars, LateRegUse)
+					block.addTestCall(nil, cps.EarlyRegUse, vars, cps.LateRegUse)
 				} else {
-					block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+					block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 				}
 				if slices.Contains(test.uses, i) {
-					block.addTestCall(vars, EarlyRegUse, nil, LateRegUse)
+					block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 				}
 			}
 			alloc := allocateTestBlocks(blocks)
@@ -181,12 +182,12 @@ func TestMergeManyDiamonds(t *testing.T) {
 	blocks := makeTestBlocks(next)
 	for i, block := range blocks {
 		if i == 0 {
-			block.addTestCall(nil, EarlyRegUse, vars, LateRegUse)
+			block.addTestCall(nil, cps.EarlyRegUse, vars, cps.LateRegUse)
 		} else {
-			block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 		}
 	}
-	blocks[len(blocks)-1].addTestCall(vars, EarlyRegUse, nil, LateRegUse)
+	blocks[len(blocks)-1].addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := allocateTestBlocks(blocks)
 	checkAllocation(t, alloc)
 	if len(alloc.sortedChains()) != len(vars) {
@@ -201,11 +202,11 @@ func TestMergeJump(t *testing.T) {
 	vars := testVars("a b p q")
 	a, b, p, q := vars[0], vars[1], vars[2], vars[3]
 	entry := makeRegBlock()
-	entry.addTestCall(nil, EarlyRegUse, []*VariableT{a, b}, LateRegUse)
-	entry.addTestCall([]*VariableT{a, b}, EarlyRegUse, nil, LateRegUse)
+	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{a, b}, cps.LateRegUse)
+	entry.addTestCall([]*cps.VariableT{a, b}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	target := makeRegBlock()
-	target.addTestCall(nil, EarlyRegUse, []*VariableT{p, q}, LateRegUse)
-	target.addTestCall([]*VariableT{p, q, b}, EarlyRegUse, nil, LateRegUse)
+	target.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{p, q}, cps.LateRegUse)
+	target.addTestCall([]*cps.VariableT{p, q, b}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	entry.makeTestJump(target)
 	alloc := allocateTestBlocks([]*regBlockT{entry, target})
 	checkAllocation(t, alloc)
@@ -223,7 +224,7 @@ func TestMergeJump(t *testing.T) {
 }
 
 // The register of the link at the end of a block or for an output at the start.
-func blockRegister(block *regBlockT, vart *VariableT) RegisterT {
+func blockRegister(block *regBlockT, vart *cps.VariableT) cps.RegisterT {
 	link := block.endLinks[vart]
 	if link == nil {
 		link = block.liveLinks[vart].link
@@ -316,23 +317,23 @@ func addTestJumps(next [][]int) [][]int {
 
 // A call that changes the fixed registers and the even-numbered ones.
 type testCallPrimopT struct {
-	PrimopT
+	cps.PrimopT
 }
 
 func (primop testCallPrimopT) Name() string { return "call" }
 
-func (primop testCallPrimopT) ClobberedRegisters(call *CallNodeT) []RegisterT {
+func (primop testCallPrimopT) ClobberedRegisters(call *cps.CallNodeT) []cps.RegisterT {
 	result := slices.Clone(testFixedRegisters)
-	for i, register := range testClass.registers {
+	for i, register := range testClass.Registers {
 		if i%2 == 0 && !slices.Contains(result, register) {
-			Push(&result, register)
+			cps.Push(&result, register)
 		}
 	}
 	return result
 }
 
 // Registers that the allocator does not assign.
-var unallocatedTestRegisters = []RegisterT{
+var unallocatedTestRegisters = []cps.RegisterT{
 	&testRegisterT{testClass, 100}, &testRegisterT{testClass, 101}, &testRegisterT{testClass, 102},
 }
 
@@ -343,13 +344,13 @@ var testFixedRegisters = unallocatedTestRegisters
 func useAllocatedFixed(allocated bool) {
 	testFixedRegisters = unallocatedTestRegisters
 	if allocated {
-		testFixedRegisters = testClass.registers[len(testClass.registers)-3:]
+		testFixedRegisters = testClass.Registers[len(testClass.Registers)-3:]
 	}
 }
 
-func setTestFixed(specs []*RegUseSpecT) {
+func setTestFixed(specs []*cps.RegUseSpecT) {
 	for i, spec := range specs {
-		specs[i] = &RegUseSpecT{PhaseOffset: spec.PhaseOffset, Class: spec.Class, Fixed: testFixedRegisters[i]}
+		specs[i] = &cps.RegUseSpecT{PhaseOffset: spec.PhaseOffset, Class: spec.Class, Fixed: testFixedRegisters[i]}
 	}
 }
 
@@ -381,25 +382,25 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 	}
 
 	blocks := make([]*regBlockT, count)
-	available := make([]util.SetT[*VariableT], count) // at the block's end
+	available := make([]util.SetT[*cps.VariableT], count) // at the block's end
 	previous := make([][]int, count)
 	nextId := 0
-	newVars := func(n int) []*VariableT {
-		vars := []*VariableT{}
+	newVars := func(n int) []*cps.VariableT {
+		vars := []*cps.VariableT{}
 		for range n {
-			vars = append(vars, &VariableT{Name: "v", Id: nextId})
+			vars = append(vars, &cps.VariableT{Name: "v", Id: nextId})
 			nextId += 1
 		}
 		return vars
 	}
-	parameters := make([][]*VariableT, count)
+	parameters := make([][]*cps.VariableT, count)
 	for i := range count {
 		block := makeRegBlock()
 		blocks[i] = block
 		for _, j := range next[i] {
 			previous[j] = append(previous[j], i)
 		}
-		vars := util.NewSet[*VariableT]()
+		vars := util.NewSet[*cps.VariableT]()
 		for k, j := range previous[i] {
 			if k == 0 {
 				vars = available[j].Union(vars)
@@ -412,16 +413,16 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 		} else if i == 0 {
 			parameters[i] = newVars(2)
 		}
-		block.addTestCall(nil, EarlyRegUse, parameters[i], LateRegUse)
+		block.addTestCall(nil, cps.EarlyRegUse, parameters[i], cps.LateRegUse)
 		if i == 0 && random.Intn(2) == 0 {
 			// Procedure parameters.
 			setTestFixed(block.outputSpecs[0])
 		}
 		vars.Add(parameters[i]...)
-		pick := func(n int) []*VariableT {
+		pick := func(n int) []*cps.VariableT {
 			members := vars.Members()
-			slices.SortFunc(members, func(x, y *VariableT) int { return x.Id - y.Id })
-			result := []*VariableT{}
+			slices.SortFunc(members, func(x, y *cps.VariableT) int { return x.Id - y.Id })
+			result := []*cps.VariableT{}
 			for range n {
 				if 0 < len(members) {
 					// Often the same one twice.
@@ -446,7 +447,7 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 				setTestFixed(block.inputSpecs[block.callCount-1])
 				setTestFixed(block.outputSpecs[block.callCount-1])
 				for _, spec := range block.outputSpecs[block.callCount-1] {
-					spec.PhaseOffset = LateRegUse // fixed outputs are late
+					spec.PhaseOffset = cps.LateRegUse // fixed outputs are late
 				}
 				block.end.Primop = testCallPrimopT{}
 			}
@@ -457,24 +458,24 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 			available[i] = vars
 			continue
 		}
-		block.addTestCall(pick(2), EarlyRegUse, nil, LateRegUse)
+		block.addTestCall(pick(2), cps.EarlyRegUse, nil, cps.LateRegUse)
 		available[i] = vars
 	}
 	for i, block := range blocks {
 		if len(next[i]) == 1 {
 			j := next[i][0]
 			members := available[i].Members()
-			slices.SortFunc(members, func(x, y *VariableT) int { return x.Id - y.Id })
-			arguments := []*VariableT{}
+			slices.SortFunc(members, func(x, y *cps.VariableT) int { return x.Id - y.Id })
+			arguments := []*cps.VariableT{}
 			for range parameters[j] {
 				arguments = append(arguments, members[random.Intn(len(members))])
 			}
-			block.addTestCall(arguments, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall(arguments, cps.EarlyRegUse, nil, cps.LateRegUse)
 			block.makeTestJump(blocks[j])
 			continue
 		}
 		for _, j := range next[i] {
-			block.addNext(blocks[j])
+			block.AddNext(blocks[j])
 		}
 	}
 	return blocks
@@ -523,23 +524,23 @@ func simulate(
 	t *testing.T,
 	random *rand.Rand,
 	start *regBlockT,
-	moves map[*CallNodeT]*RegMovesT,
+	moves map[*cps.CallNodeT]*RegMovesT,
 	maxBlocks int,
 ) {
 	t.Helper()
 	locations := map[RegLocationT]int{} // registers and slots
-	values := map[*VariableT]int{}
+	values := map[*cps.VariableT]int{}
 	nextValue := 1
-	read := func(call *CallNodeT, i int) int {
-		vart := call.Inputs[i].(*ReferenceNodeT).Variable
-		value := locations[RegLocationT{Register: vart.ReferenceRegister(call.Inputs[i])}]
+	read := func(call *cps.CallNodeT, i int) int {
+		vart := call.Inputs[i].(*cps.ReferenceNodeT).Variable
+		value := locations[RegLocationT{Register: ReferenceRegister(vart, call.Inputs[i])}]
 		if value != values[vart] {
 			t.Fatalf("%s_%d has the wrong value", vart.Name, vart.Id)
 		}
 		return value
 	}
-	write := func(vart *VariableT, value int) {
-		constant := vart.constant
+	write := func(vart *cps.VariableT, value int) {
+		constant := regAlloc(vart).constant
 		if constant != nil {
 			// The value is always the same and can be loaded at any point.
 			location := RegLocationT{Constant: constant}
@@ -549,8 +550,8 @@ func simulate(
 			value = locations[location]
 		}
 		// Constants and unused values may not have registers.
-		if vart.Register() != nil {
-			locations[RegLocationT{Register: vart.Register()}] = value
+		if Register(vart) != nil {
+			locations[RegLocationT{Register: Register(vart)}] = value
 		}
 		values[vart] = value
 	}
@@ -580,13 +581,13 @@ func simulate(
 			}
 			for j, spec := range block.inputSpecs[i] {
 				if spec != nil && spec.Fixed != nil && !isJump {
-					vart := call.Inputs[j].(*ReferenceNodeT).Variable
+					vart := call.Inputs[j].(*cps.ReferenceNodeT).Variable
 					if locations[RegLocationT{Register: spec.Fixed}] != values[vart] {
 						t.Fatalf("%s_%d is not in its fixed register", vart.Name, vart.Id)
 					}
 				}
 			}
-			primop, ok := call.Primop.(ClobbersRegistersT)
+			primop, ok := call.Primop.(cps.ClobbersRegistersT)
 			if ok {
 				for _, register := range primop.ClobberedRegisters(call) {
 					delete(locations, RegLocationT{Register: register})
@@ -594,13 +595,13 @@ func simulate(
 			}
 			jumpArguments := arguments
 			arguments = []int{}
-			for _, phase := range []int{EarlyRegUse, LateRegUse} {
+			for _, phase := range []int{cps.EarlyRegUse, cps.LateRegUse} {
 				for j, spec := range block.inputSpecs[i] {
 					if spec != nil && spec.PhaseOffset == phase && spec.Fixed == nil {
 						if isJump {
 							// These may not be in registers.
-							vart := call.Inputs[j].(*ReferenceNodeT).Variable
-							Push(&arguments, values[vart])
+							vart := call.Inputs[j].(*cps.ReferenceNodeT).Variable
+							cps.Push(&arguments, values[vart])
 						} else {
 							read(call, j)
 						}
@@ -633,7 +634,7 @@ func simulate(
 func checkLinks(t *testing.T, alloc *allocatorT) {
 	t.Helper()
 	type pointT struct {
-		vart  *VariableT
+		vart  *cps.VariableT
 		point int
 	}
 	points := util.NewSet[pointT]()
@@ -692,22 +693,22 @@ func TestMergeCancelsSearches(t *testing.T) {
 	// Two uses, so that the merged lower chain has a search of its own.
 	vars := testVars("x")
 	block := makeRegBlock()
-	block.addTestCall(nil, EarlyRegUse, vars, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, vars, cps.LateRegUse)
 	// Anchors in adjacent calls would be merged before the searches start.
-	block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	block.addTestCall(vars, EarlyRegUse, nil, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 	firstUse := block.end.Inputs[0]
-	block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	block.addTestCall(vars, EarlyRegUse, nil, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := &allocatorT{
-		allVars:          util.NewSet[*VariableT](),
+		allVars:          util.NewSet[*cps.VariableT](),
 		numProgramPoints: block.endIndex,
 	}
 	alloc.makeLinks([]*regBlockT{block})
 	alloc.startMerge(testClass)
-	upper := vars[0].definition.chain
-	lower := vars[0].uses[firstUse].chain
+	upper := regAlloc(vars[0]).definition.chain
+	lower := regAlloc(vars[0]).uses[firstUse].chain
 	upperSearch := upper.search
 	lowerSearch := lower.search
 	if upperSearch == nil || lowerSearch == nil {

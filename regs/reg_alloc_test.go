@@ -1,12 +1,13 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package regs
 
 import (
 	"slices"
 	"testing"
 
+	"github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -35,7 +36,7 @@ func TestOrderBlocks(t *testing.T) {
 			}
 			for i, nexts := range test.next {
 				for _, next := range nexts {
-					blocks[i].addNext(blocks[next])
+					blocks[i].AddNext(blocks[next])
 				}
 			}
 			order := []int{}
@@ -53,56 +54,56 @@ func TestOrderBlocks(t *testing.T) {
 // Testing findLiveRanges() on hand-built blocks.
 
 type testPrimopT struct {
-	PrimopT // for the methods that are not used here
-	name    string
+	cps.PrimopT // for the methods that are not used here
+	name        string
 }
 
 func (primop testPrimopT) Name() string { return primop.name }
 
-var testClass = &RegisterClassT{Name: "test"}
+var testClass = &cps.RegisterClassT{Name: "test"}
 
 // All inputs have the same phase, as do all outputs.
 func (block *regBlockT) addTestCall(
-	inputs []*VariableT,
+	inputs []*cps.VariableT,
 	inputPhase int,
-	outputs []*VariableT,
+	outputs []*cps.VariableT,
 	outputPhase int,
 ) {
 	class := testClass
-	call := &CallNodeT{Primop: testPrimopT{name: "test"}, Outputs: outputs}
-	var inputSpecs, outputSpecs []*RegUseSpecT
+	call := &cps.CallNodeT{Primop: testPrimopT{name: "test"}, Outputs: outputs}
+	var inputSpecs, outputSpecs []*cps.RegUseSpecT
 	for _, vart := range inputs {
-		call.Inputs = append(call.Inputs, &ReferenceNodeT{Variable: vart})
-		inputSpecs = append(inputSpecs, &RegUseSpecT{PhaseOffset: inputPhase, Class: class})
+		call.Inputs = append(call.Inputs, &cps.ReferenceNodeT{Variable: vart})
+		inputSpecs = append(inputSpecs, &cps.RegUseSpecT{PhaseOffset: inputPhase, Class: class})
 	}
 	for range outputs {
-		outputSpecs = append(outputSpecs, &RegUseSpecT{PhaseOffset: outputPhase, Class: class})
+		outputSpecs = append(outputSpecs, &cps.RegUseSpecT{PhaseOffset: outputPhase, Class: class})
 	}
 	if block.start == nil {
 		block.start = call
 		call.Block = block
 	} else {
-		call.parent = block.end
+		call.SetParent(block.end)
 	}
 	block.end = call
-	Push(&block.calls, call)
+	cps.Push(&block.calls, call)
 	block.inputSpecs = append(block.inputSpecs, inputSpecs)
 	block.outputSpecs = append(block.outputSpecs, outputSpecs)
 	block.callCount += 1
 	block.endIndex = block.startIndex + 2*block.callCount
 }
 
-func (block *regBlockT) addTestConstant(vart *VariableT) *CallNodeT {
-	block.addTestCall(nil, EarlyRegUse, []*VariableT{vart}, LateRegUse)
+func (block *regBlockT) addTestConstant(vart *cps.VariableT) *cps.CallNodeT {
+	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{vart}, cps.LateRegUse)
 	call := block.end
 	call.Primop = testPrimopT{name: "loadReg"}
-	call.Inputs = []NodeT{&LiteralNodeT{}}
+	call.Inputs = []cps.NodeT{&cps.LiteralNodeT{}}
 	vart.Binder = call
 	return call
 }
 
 // The program points of all links of a variable, which must not overlap.
-func variablePoints(t *testing.T, vart *VariableT) []intervalT {
+func variablePoints(t *testing.T, vart *cps.VariableT) []intervalT {
 	t.Helper()
 	result := &liveRangeT{}
 	seen := map[*linkT]bool{}
@@ -122,7 +123,7 @@ func variablePoints(t *testing.T, vart *VariableT) []intervalT {
 			visit(end)
 		}
 	}
-	visit(vart.definition)
+	visit(regAlloc(vart).definition)
 	return result.intervals
 }
 
@@ -130,12 +131,12 @@ func variablePoints(t *testing.T, vart *VariableT) []intervalT {
 // first call in the second.  Y is defined by the first call in the
 // first block and used in both last calls.
 func TestFindLiveRangesBoundary(t *testing.T) {
-	for _, inputPhase := range []int{EarlyRegUse, LateRegUse} {
-		for _, outputPhase := range []int{EarlyRegUse, LateRegUse} {
-			x := &VariableT{Name: "x", Id: 1}
-			y := &VariableT{Name: "y", Id: 2}
-			xs := []*VariableT{x}
-			ys := []*VariableT{y}
+	for _, inputPhase := range []int{cps.EarlyRegUse, cps.LateRegUse} {
+		for _, outputPhase := range []int{cps.EarlyRegUse, cps.LateRegUse} {
+			x := &cps.VariableT{Name: "x", Id: 1}
+			y := &cps.VariableT{Name: "y", Id: 2}
+			xs := []*cps.VariableT{x}
+			ys := []*cps.VariableT{y}
 
 			first := makeRegBlock()
 			first.addTestCall(nil, inputPhase, ys, outputPhase) // 0, 1
@@ -144,10 +145,10 @@ func TestFindLiveRangesBoundary(t *testing.T) {
 			second.startIndex = first.endIndex
 			second.addTestCall(xs, inputPhase, nil, outputPhase) // 4, 5
 			second.addTestCall(ys, inputPhase, nil, outputPhase) // 6, 7
-			first.addNext(second)
+			first.AddNext(second)
 
 			alloc := &allocatorT{
-				allVars: util.NewSet[*VariableT](),
+				allVars: util.NewSet[*cps.VariableT](),
 			}
 			alloc.makeLinks([]*regBlockT{first, second})
 
@@ -196,31 +197,31 @@ func TestFindLiveRangesBranches(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			x := &VariableT{Name: "x", Id: 1}
-			xs := []*VariableT{x}
+			x := &cps.VariableT{Name: "x", Id: 1}
+			xs := []*cps.VariableT{x}
 			blocks := []*regBlockT{}
 			for i := range test.next {
 				block := makeRegBlock()
 				block.startIndex = 4 * i
 				if i == 0 {
-					block.addTestCall(nil, EarlyRegUse, xs, LateRegUse)
+					block.addTestCall(nil, cps.EarlyRegUse, xs, cps.LateRegUse)
 				} else {
-					block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+					block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 				}
 				if slices.Contains(test.uses, i) {
-					block.addTestCall(xs, EarlyRegUse, nil, LateRegUse)
+					block.addTestCall(xs, cps.EarlyRegUse, nil, cps.LateRegUse)
 				} else {
-					block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+					block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 				}
 				blocks = append(blocks, block)
 			}
 			for i, nexts := range test.next {
 				for _, next := range nexts {
-					blocks[i].addNext(blocks[next])
+					blocks[i].AddNext(blocks[next])
 				}
 			}
 			alloc := &allocatorT{
-				allVars: util.NewSet[*VariableT](),
+				allVars: util.NewSet[*cps.VariableT](),
 			}
 			alloc.makeLinks(blocks)
 
@@ -243,7 +244,7 @@ func TestFindLiveRangesBranches(t *testing.T) {
 					collect(end)
 				}
 			}
-			collect(x.definition)
+			collect(regAlloc(x).definition)
 
 			previous := make([]int, len(blocks)) // number of previous blocks
 			for _, nexts := range test.next {
@@ -291,16 +292,16 @@ func TestFindLiveRangesBranches(t *testing.T) {
 // Make the last call added to the block be a jump to the target block.
 func (block *regBlockT) makeTestJump(target *regBlockT) {
 	block.end.Primop = testPrimopT{name: "jump"}
-	block.end.Inputs = append([]NodeT{target.start}, block.end.Inputs...)
+	block.end.Inputs = append([]cps.NodeT{target.start}, block.end.Inputs...)
 	specs := &block.inputSpecs[block.callCount-1]
-	*specs = append([]*RegUseSpecT{nil}, *specs...)
+	*specs = append([]*cps.RegUseSpecT{nil}, *specs...)
 	block.jumpArgs = findJumpArgs(block.end, *specs)
-	target.start.CallType = JumpLambda
-	block.addNext(target)
+	target.start.CallType = cps.JumpLambda
+	block.AddNext(target)
 }
 
 // Check that the links for the arguments are connected to the one for 'output'.
-func expectJumpStarts(t *testing.T, block *regBlockT, output *VariableT, arguments ...*linkT) {
+func expectJumpStarts(t *testing.T, block *regBlockT, output *cps.VariableT, arguments ...*linkT) {
 	t.Helper()
 	link := block.liveLinks[output].link
 	if !slices.Equal(link.starts, arguments) {
@@ -317,27 +318,27 @@ func expectJumpStarts(t *testing.T, block *regBlockT, output *VariableT, argumen
 // the third.  Output Q of the second block is passed the same variable
 // as P on entry, and the two are swapped by the loop.
 func TestConnectJump(t *testing.T) {
-	a := &VariableT{Name: "a", Id: 1}
-	p := &VariableT{Name: "p", Id: 2}
-	q := &VariableT{Name: "q", Id: 3}
-	unused := &VariableT{Name: "unused", Id: 4}
+	a := &cps.VariableT{Name: "a", Id: 1}
+	p := &cps.VariableT{Name: "p", Id: 2}
+	q := &cps.VariableT{Name: "q", Id: 3}
+	unused := &cps.VariableT{Name: "unused", Id: 4}
 
 	entry := makeRegBlock()
-	entry.addTestCall(nil, EarlyRegUse, []*VariableT{a}, LateRegUse)       // 0, 1
-	entry.addTestCall([]*VariableT{a, a, a}, EarlyRegUse, nil, LateRegUse) // 2, 3
+	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{a}, cps.LateRegUse)       // 0, 1
+	entry.addTestCall([]*cps.VariableT{a, a, a}, cps.EarlyRegUse, nil, cps.LateRegUse) // 2, 3
 	loop := makeRegBlock()
 	loop.startIndex = entry.endIndex
-	loop.addTestCall(nil, EarlyRegUse, []*VariableT{p, q, unused}, EarlyRegUse) // 4, 5
-	loop.addTestCall([]*VariableT{p}, EarlyRegUse, nil, LateRegUse)             // 6, 7
+	loop.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{p, q, unused}, cps.EarlyRegUse) // 4, 5
+	loop.addTestCall([]*cps.VariableT{p}, cps.EarlyRegUse, nil, cps.LateRegUse)             // 6, 7
 	back := makeRegBlock()
 	back.startIndex = loop.endIndex
-	back.addTestCall([]*VariableT{q, p, p}, EarlyRegUse, nil, LateRegUse) // 8, 9
+	back.addTestCall([]*cps.VariableT{q, p, p}, cps.EarlyRegUse, nil, cps.LateRegUse) // 8, 9
 	exit := makeRegBlock()
 	exit.startIndex = back.endIndex
-	exit.addTestCall([]*VariableT{q}, EarlyRegUse, nil, LateRegUse) // 10, 11
+	exit.addTestCall([]*cps.VariableT{q}, cps.EarlyRegUse, nil, cps.LateRegUse) // 10, 11
 
-	loop.addNext(back)
-	loop.addNext(exit)
+	loop.AddNext(back)
+	loop.AddNext(exit)
 	entry.makeTestJump(loop)
 	back.makeTestJump(loop)
 
@@ -346,29 +347,29 @@ func TestConnectJump(t *testing.T) {
 		t.Fatalf("blocks in wrong order")
 	}
 	alloc := &allocatorT{
-		allVars: util.NewSet[*VariableT](),
+		allVars: util.NewSet[*cps.VariableT](),
 	}
 	alloc.makeLinks(blocks)
 
 	expectJumpStarts(t, loop, p, entry.endLinks[a], back.endLinks[q])
 	expectJumpStarts(t, loop, q, entry.endLinks[a], back.endLinks[p])
-	if loop.liveLinks[unused] != nil || p.definition != nil {
+	if loop.liveLinks[unused] != nil || regAlloc(p).definition != nil {
 		t.Errorf("JumpLambda outputs should not be defined")
 	}
 	if len(entry.endLinks[a].ends) != 2 || len(back.endLinks) != 2 {
 		t.Errorf("wrong links at jumps")
 	}
-	if len(q.uses[exit.start.Inputs[0]].ends) != 0 {
+	if len(regAlloc(q).uses[exit.start.Inputs[0]].ends) != 0 {
 		t.Errorf("exit use should have no ends")
 	}
 }
 
 func TestJumpRegisterUsage(t *testing.T) {
-	call := MakeCall(&JumpPrimopT{}, nil,
-		MakeReferenceNode(MakeVariable("target", nil)),
-		MakeReferenceNode(MakeVariable("x", nil)))
+	call := cps.MakeCall(&cps.JumpPrimopT{}, nil,
+		cps.MakeReferenceNode(cps.MakeVariable("target", nil)),
+		cps.MakeReferenceNode(cps.MakeVariable("x", nil)))
 	inputs, _ := call.Primop.RegisterUsage(call)
-	if len(inputs) != 2 || inputs[0] != nil || inputs[1] != jumpRegUseSpec {
+	if len(inputs) != 2 || inputs[0] != nil || inputs[1] != cps.JumpRegUseSpec {
 		t.Errorf("wrong jump input specs %v", inputs)
 	}
 }

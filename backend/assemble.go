@@ -1,11 +1,13 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package backend
 
 import (
 	"fmt"
 	"math"
+
+	"github.com/s48/transform/cps"
 )
 
 // Problems this solves (or at least helps with):
@@ -26,21 +28,21 @@ import (
 
 type CodeGeneratorT[T any] interface {
 	// Does not generate any final jump or branch instruction.
-	GenerateCall(call *CallNodeT) ([]T, int)
+	GenerateCall(call *cps.CallNodeT) ([]T, int)
 	// Offsets may be exact or conservative.
-	JumpSize(call *CallNodeT, offset int, offsets []int) int
+	JumpSize(call *cps.CallNodeT, offset int, offsets []int) int
 	// Generates the final jump or branch instruction.
 	// Offsets are known.  This must add jumpSize instructions.
-	GenerateJump(call *CallNodeT, offset int, offsets []int, jumpSize int) []T
+	GenerateJump(call *cps.CallNodeT, offset int, offsets []int, jumpSize int) []T
 }
 
-func Assemble[T any](top *CallNodeT, generator CodeGeneratorT[T]) []*CodeBlockT[T] {
-	blocks := FindBasicBlocks[*CodeBlockT[T]](top, makeCodeBlock[T])
+func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlockT[T] {
+	blocks := cps.FindBasicBlocks[*CodeBlockT[T]](top, makeCodeBlock[T])
 	for _, block := range blocks {
 		totalSize := 0
 		for call := block.start; ; call = call.Next[0] {
 			insts, size := generator.GenerateCall(call)
-			Push(&block.Instructions, insts)
+			cps.Push(&block.Instructions, insts)
 			totalSize += size
 			if call == block.end {
 				if call.Primop.Name() == "jump" {
@@ -105,7 +107,7 @@ func nextOffsets[T any](block *CodeBlockT[T], useMax bool) []int {
 	call := block.end
 	targets := call.Next
 	if len(call.Next) == 0 {
-		targets = []*CallNodeT{block.next[0].start}
+		targets = []*cps.CallNodeT{block.next[0].start}
 	}
 	offsets := make([]int, len(targets))
 	fallThrough := block.fallThrough
@@ -136,8 +138,8 @@ func setOffsets[T any](blocks []*CodeBlockT[T]) {
 type CodeBlockT[T any] struct {
 	next     []*CodeBlockT[T] // the usual basic block fields
 	previous []*CodeBlockT[T]
-	start    *CallNodeT
-	end      *CallNodeT
+	start    *cps.CallNodeT
+	end      *cps.CallNodeT
 
 	Instructions [][]T
 	size         int
@@ -152,18 +154,18 @@ func makeCodeBlock[T any]() *CodeBlockT[T] {
 	return &CodeBlockT[T]{}
 }
 
-func (block *CodeBlockT[T]) initialize(start *CallNodeT, end *CallNodeT) {
+func (block *CodeBlockT[T]) Initialize(start *cps.CallNodeT, end *cps.CallNodeT) {
 	block.start = start
 	block.end = end
 }
 
-func (block *CodeBlockT[T]) addNext(rawNext BasicBlockT) {
+func (block *CodeBlockT[T]) AddNext(rawNext cps.BasicBlockT) {
 	next := rawNext.(*CodeBlockT[T])
-	Push(&block.next, next)
-	Push(&next.previous, block)
+	cps.Push(&block.next, next)
+	cps.Push(&next.previous, block)
 }
 
-func (block *CodeBlockT[T]) getEnd() *CallNodeT {
+func (block *CodeBlockT[T]) GetEnd() *cps.CallNodeT {
 	return block.end
 }
 
@@ -195,6 +197,6 @@ func (block *CodeBlockT[T]) fallThroughBlock() *CodeBlockT[T] {
 	return block
 }
 
-func (block *CodeBlockT[T]) LastCall() *CallNodeT {
+func (block *CodeBlockT[T]) LastCall() *cps.CallNodeT {
 	return block.end
 }

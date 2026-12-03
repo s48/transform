@@ -4,13 +4,14 @@
 // Merging and coloring chains.  See the description at the top of
 // reg_alloc.go.
 
-package cps
+package regs
 
 import (
 	"container/heap"
 	"maps"
 	"slices"
 
+	"github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -34,13 +35,13 @@ import (
 // variable.
 
 type searchT struct {
-	id        int               // used for making sorts deterministic
-	class     *RegisterClassT   // of the chains and fixed registers it may reach
-	chain     *chainT           // nil if this starts from a link
-	root      *linkT            // the link, if there is no chain
-	leaves    leafHeapT         // leaves[0] is the next to extend
-	seen      util.SetT[*linkT] // every link that is or has been a leaf
-	cancelled bool              // may still be in the queue
+	id        int                 // used for making sorts deterministic
+	class     *cps.RegisterClassT // of the chains and fixed registers it may reach
+	chain     *chainT             // nil if this starts from a link
+	root      *linkT              // the link, if there is no chain
+	leaves    leafHeapT           // leaves[0] is the next to extend
+	seen      util.SetT[*linkT]   // every link that is or has been a leaf
+	cancelled bool                // may still be in the queue
 }
 
 type searchLinkT struct {
@@ -82,7 +83,7 @@ func pathPriority(link *linkT, parent *searchLinkT, jump bool) int {
 		loopDepth = min(loopDepth, maxLoopDepth-(parent.priority>>loopDepthShift)&maxLoopDepth)
 		priority |= parent.priority & (constantBit | jumpBit)
 	}
-	if link.variable.constant != nil {
+	if regAlloc(link.variable).constant != nil {
 		priority |= constantBit
 	}
 	if jump {
@@ -129,7 +130,7 @@ func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, jump bool) {
 			parent:   parent,
 			priority: pathPriority(link, parent, jump),
 		}
-		Push(&link.searches, search)
+		cps.Push(&link.searches, search)
 	} else if parent == nil && search.chain != nil && link.chain.root() != search.chain {
 		leaf = &searchLinkT{link: link, direct: true}
 	} else {
@@ -172,7 +173,7 @@ func (search *searchT) extend() ([]*linkT, *chainT) {
 		search.checkClass(lower.class)
 		path := []*linkT{}
 		for branch := leaf; branch != nil; branch = branch.parent {
-			Push(&path, branch.link)
+			cps.Push(&path, branch.link)
 		}
 		slices.Reverse(path)
 		return path, lower
@@ -181,7 +182,7 @@ func (search *searchT) extend() ([]*linkT, *chainT) {
 		search.checkClass(leaf.link.fixedUses[0].register.Class())
 		path := []*linkT{}
 		for branch := leaf; branch != nil; branch = branch.parent {
-			Push(&path, branch.link)
+			cps.Push(&path, branch.link)
 		}
 		slices.Reverse(path)
 		return path, nil
@@ -192,7 +193,7 @@ func (search *searchT) extend() ([]*linkT, *chainT) {
 
 //----------------------------------------------------------------
 
-func (search *searchT) checkClass(class *RegisterClassT) {
+func (search *searchT) checkClass(class *cps.RegisterClassT) {
 	if class != search.class {
 		panic("link between registers of different classes")
 	}
@@ -201,7 +202,7 @@ func (search *searchT) checkClass(class *RegisterClassT) {
 // Find the initial conflicts and start a search from every chain and root
 // link in the class.  Classes are merged independently, as chains in different
 // classes never conflict and links never connect them.
-func (alloc *allocatorT) startMerge(class *RegisterClassT) {
+func (alloc *allocatorT) startMerge(class *cps.RegisterClassT) {
 	// The queue returns the greatest element first.
 	alloc.searchQueue = util.MakePriorityQueue(func(x *searchT, y *searchT) bool {
 		xPriority := x.leaves[0].priority
@@ -228,7 +229,7 @@ func (alloc *allocatorT) startMerge(class *RegisterClassT) {
 	}
 }
 
-func (alloc *allocatorT) mergeChains(class *RegisterClassT) {
+func (alloc *allocatorT) mergeChains(class *cps.RegisterClassT) {
 	alloc.startMerge(class)
 	for !alloc.searchQueue.Empty() {
 		search := alloc.searchQueue.Dequeue()
@@ -288,7 +289,7 @@ func (alloc *allocatorT) addToPoints(chain *chainT, live *liveRangeT) {
 }
 
 // All chains of the given class that are live anywhere in 'live'.
-func (alloc *allocatorT) liveChains(live *liveRangeT, class *RegisterClassT) util.SetT[*chainT] {
+func (alloc *allocatorT) liveChains(live *liveRangeT, class *cps.RegisterClassT) util.SetT[*chainT] {
 	result := util.NewSet[*chainT]()
 	for _, interval := range live.intervals {
 		for i := interval.start; i < interval.end; i++ {
@@ -345,7 +346,7 @@ func (alloc *allocatorT) startSearch(chain *chainT) {
 }
 
 // Start a search down from a link.
-func (alloc *allocatorT) startRootSearch(link *linkT, class *RegisterClassT) {
+func (alloc *allocatorT) startRootSearch(link *linkT, class *cps.RegisterClassT) {
 	search := &searchT{id: nextSearchId(), class: class, root: link}
 	search.restart()
 	if len(search.leaves) != 0 {
@@ -369,7 +370,7 @@ func (alloc *allocatorT) addPath(
 	upper *chainT,
 	lower *chainT,
 	path []*linkT,
-	class *RegisterClassT,
+	class *cps.RegisterClassT,
 ) {
 	if alloc.addLinks(upper, lower, path, class) != nil {
 		return
@@ -413,7 +414,7 @@ func (alloc *allocatorT) addLinks(
 	upper *chainT,
 	lower *chainT,
 	links []*linkT,
-	class *RegisterClassT,
+	class *cps.RegisterClassT,
 ) *chainT {
 	live := &liveRangeT{}
 	for _, link := range links {
@@ -431,7 +432,7 @@ func (alloc *allocatorT) addLinks(
 	} else if upper == nil || upper == lower {
 		choices = [][]*chainT{{lower}, {}}
 	}
-	if links[0].variable.constant != nil {
+	if regAlloc(links[0].variable).constant != nil {
 		// Loading it again is as good as a move from a separate chain.
 		choices = choices[:len(choices)-1]
 	}
@@ -471,7 +472,7 @@ func (alloc *allocatorT) addLinks(
 func (alloc *allocatorT) canMerge(
 	chains []*chainT,
 	live *liveRangeT,
-	class *RegisterClassT,
+	class *cps.RegisterClassT,
 ) bool {
 	if len(live.intervals) == 0 && len(chains) == 1 {
 		return true // nothing changes
@@ -502,11 +503,11 @@ func (alloc *allocatorT) canMerge(
 				degree -= 1
 			}
 		}
-		if neighbor.allowed.size() <= degree {
-			Push(&significant, neighbor)
+		if neighbor.allowed.Size() <= degree {
+			cps.Push(&significant, neighbor)
 		}
 	}
-	if len(significant) < allowed.size() {
+	if len(significant) < allowed.Size() {
 		return true
 	}
 	return slices.ContainsFunc(chains, func(chain *chainT) bool {
@@ -522,8 +523,8 @@ func (alloc *allocatorT) canMerge(
 func (alloc *allocatorT) mergedAllowed(
 	chains []*chainT,
 	live *liveRangeT,
-	class *RegisterClassT,
-) registerSetT {
+	class *cps.RegisterClassT,
+) cps.RegisterSetT {
 	allowed := alloc.allowedRegisters(live, class)
 	for _, chain := range chains {
 		allowed &= chain.allowed
@@ -538,7 +539,7 @@ func (alloc *allocatorT) mergePath(
 	chains []*chainT,
 	path []*linkT,
 	live *liveRangeT,
-	class *RegisterClassT,
+	class *cps.RegisterClassT,
 ) *chainT {
 	allowed := alloc.mergedAllowed(chains, live, class)
 	var chain *chainT
@@ -577,13 +578,13 @@ func (alloc *allocatorT) mergePath(
 // The usual graph coloring.  The merging criteria ensure that there
 // is always a chain with fewer remaining neighbors than allowed registers.
 
-func (alloc *allocatorT) colorChains(class *RegisterClassT) {
+func (alloc *allocatorT) colorChains(class *cps.RegisterClassT) {
 	degrees := map[*chainT]int{}
 	todo := []*chainT{}
 	for _, chain := range sortChains(alloc.classInputs(class).chains) {
 		degrees[chain] = len(chain.conflicts)
-		if len(chain.conflicts) < chain.allowed.size() {
-			Push(&todo, chain)
+		if len(chain.conflicts) < chain.allowed.Size() {
+			cps.Push(&todo, chain)
 		}
 	}
 	for i := 0; i < len(todo); i++ {
@@ -592,7 +593,7 @@ func (alloc *allocatorT) colorChains(class *RegisterClassT) {
 			// This also decrements the degrees of removed chains, which
 			// does no harm as they are already below the limit.
 			degrees[neighbor] -= 1
-			if degrees[neighbor] == neighbor.allowed.size()-1 {
+			if degrees[neighbor] == neighbor.allowed.Size()-1 {
 				ready.Add(neighbor)
 			}
 		}
@@ -607,7 +608,7 @@ func (alloc *allocatorT) colorChains(class *RegisterClassT) {
 		available := chain.allowed
 		for neighbor := range chain.conflicts {
 			if neighbor.Register != nil {
-				available = class.removeRegister(available, neighbor.Register)
+				available = class.RemoveRegister(available, neighbor.Register)
 			}
 		}
 		chain.Register = chooseRegister(chain, available, preferences)
@@ -616,16 +617,16 @@ func (alloc *allocatorT) colorChains(class *RegisterClassT) {
 
 // For each chain, the weight of each register that it would prefer.  The
 // weights for links in the same chain and register are added together.
-func (alloc *allocatorT) chainPreferences(class *RegisterClassT) map[*chainT]map[RegisterT]int {
-	result := map[*chainT]map[RegisterT]int{}
+func (alloc *allocatorT) chainPreferences(class *cps.RegisterClassT) map[*chainT]map[cps.RegisterT]int {
+	result := map[*chainT]map[cps.RegisterT]int{}
 	for _, preference := range alloc.preferences {
 		chain := preference.link.chain.root()
-		_, inClass := class.registerIndex[preference.register]
+		_, inClass := class.RegisterIndex[preference.register]
 		if chain == nil || chain.class != class || !inClass {
 			continue
 		}
 		if result[chain] == nil {
-			result[chain] = map[RegisterT]int{}
+			result[chain] = map[cps.RegisterT]int{}
 		}
 		result[chain][preference.register] += preference.weight
 	}
@@ -638,12 +639,12 @@ func (alloc *allocatorT) chainPreferences(class *RegisterClassT) map[*chainT]map
 // neighbor prefers, if there is one.
 func chooseRegister(
 	chain *chainT,
-	available registerSetT,
-	preferences map[*chainT]map[RegisterT]int,
-) RegisterT {
+	available cps.RegisterSetT,
+	preferences map[*chainT]map[cps.RegisterT]int,
+) cps.RegisterT {
 	class := chain.class
 	// The most any unassigned neighbor wants each register.
-	wanted := map[RegisterT]int{}
+	wanted := map[cps.RegisterT]int{}
 	for neighbor := range chain.conflicts {
 		if neighbor.Register == nil {
 			for register, weight := range preferences[neighbor] {
@@ -651,15 +652,15 @@ func chooseRegister(
 			}
 		}
 	}
-	var best RegisterT
+	var best cps.RegisterT
 	bestWeight := 0
 	for register, weight := range preferences[chain] {
-		index, found := class.registerIndex[register]
+		index, found := class.RegisterIndex[register]
 		if !found || (uint64(available)>>index)&1 == 0 || weight < wanted[register] {
 			continue
 		}
 		// Ties go to the lowest-numbered register, for determinism.
-		if bestWeight < weight || (weight == bestWeight && index < class.registerIndex[best]) {
+		if bestWeight < weight || (weight == bestWeight && index < class.RegisterIndex[best]) {
 			best = register
 			bestWeight = weight
 		}
@@ -669,13 +670,13 @@ func chooseRegister(
 	}
 	unwanted := available
 	for register := range wanted {
-		_, found := class.registerIndex[register]
+		_, found := class.RegisterIndex[register]
 		if found {
-			unwanted = class.removeRegister(unwanted, register)
+			unwanted = class.RemoveRegister(unwanted, register)
 		}
 	}
 	if unwanted != 0 {
-		return class.firstRegister(unwanted)
+		return class.FirstRegister(unwanted)
 	}
-	return class.firstRegister(available)
+	return class.FirstRegister(available)
 }

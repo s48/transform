@@ -1,583 +1,132 @@
-// Copyright 2024 Richard Kelsey. All rights reserved.
+// Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
-
-// Primops for running test programs.
 
 package cps
 
 import (
 	"fmt"
-	"strconv"
-
-	"go/constant"
-	"go/token"
+	"math/bits"
 )
 
-func init() { fmt.Scanf("") } // appease the import gods
+// Primitive operations.
 
-// We just have one register class.
+// Every call has a primitive operation that defines what the call does.
 
-type registerT struct {
-	class  *RegisterClassT
-	name   string
-	number int
+type PrimopT interface {
+	Name() string
+	SideEffects() bool
+	Simplify(call *CallNodeT)
+	// The return values are the inputs' and outputs' register usages.
+	RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT)
 }
 
-func (reg *registerT) SetClass(class *RegisterClassT) { reg.class = class }
-func (reg *registerT) Class() *RegisterClassT         { return reg.class }
-func (reg *registerT) String() string                 { return reg.name }
-func (reg *registerT) Number() int                    { return reg.number }
+var PrimopTable = map[string]PrimopT{}
 
-const (
-	numRegs     = 7
-	allRegsMask = (1 << numRegs) - 1
-)
-
-var generalRegister = &RegisterClassT{Name: "r"}
-
-var procOutputSpecs = make([]*RegUseSpecT, numRegs+1)
-var inputSpec = &RegUseSpecT{PhaseOffset: EarlyRegUse, Class: generalRegister}
-var outputSpec = &RegUseSpecT{Class: generalRegister}
-
-func init() {
-	registers := make([]RegisterT, numRegs)
-	for i := range numRegs {
-		registers[i] = &registerT{generalRegister, "r" + strconv.Itoa(i), i}
-		procOutputSpecs[i] = &RegUseSpecT{Class: generalRegister}
+func LookupPrimop(name string) PrimopT {
+	primop := PrimopTable[name]
+	if primop == nil {
+		panic(fmt.Sprintf("no primop named '%s'", name))
 	}
-	generalRegister.SetRegisters(registers, allRegsMask)
+	return primop
 }
 
-func registerUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsageSpec(call, inputSpec, outputSpec)
-}
-
-// Use 'inputSpec' for all inputs and 'outputSpec' for all outputs.
-
-func registerUsageSpec(call *CallNodeT,
-	inputSpec *RegUseSpecT,
-	outputSpec *RegUseSpecT) ([]*RegUseSpecT, []*RegUseSpecT) {
-
-	inputs := make([]*RegUseSpecT, len(call.Inputs))
-	for i, input := range call.Inputs {
-		if IsReferenceNode(input) { // Don't require registers for literals
-			inputs[i] = inputSpec
-		}
-	}
-	outputs := make([]*RegUseSpecT, len(call.Outputs))
-	for i := range call.Outputs {
-		outputs[i] = outputSpec
-	}
-	return inputs, outputs
+// Primops that call a procedure implement this.
+type CallsProcPrimopT interface {
+	CalledProc(*CallNodeT) *CallNodeT // Proc being called.
 }
 
 //----------------------------------------------------------------
-// The methods we care about:
-//  - simplify
-//  - registerUsage
-//  - eval
-// Only 'eval' has any real code here.  The others just call predefined
-// compiler functions.
+// How primops use registers.
 
-func addPrimop(primop PrimopT) {
-	PrimopTable[primop.Name()] = primop
+const (
+	EarlyRegUse = -1
+	LateRegUse  = 0
+)
+
+// How a primop uses a register for one of a call's inputs or outputs.
+type RegUseSpecT struct {
+	PhaseOffset int // EarlyRegUse or LateRegUse
+	Class       *RegisterClassT
+	// If non-nil the value has to be in this register, which is not one
+	// that the allocator assigns.  The value is moved there, or from there,
+	// as part of the call.  Used for passing arguments and return values.
+	Fixed RegisterT
 }
 
-func DefinePrimops() {
-	addPrimop(&ProcLambdaPrimopT{})
-	addPrimop(&JumpLambdaPrimopT{})
-	addPrimop(&LetPrimopT{})
-	addPrimop(&MakeCellPrimopT{})
-	addPrimop(&CellRefPrimopT{})
-	addPrimop(&CellSetPrimopT{})
-	addPrimop(&PointerSetPrimopT{})
-	addPrimop(&LetrecPrimopT{})
-	addPrimop(&JumpPrimopT{})
-	addPrimop(&ProcCallPrimopT{})
-	addPrimop(&MethodValuePrimopT{})
-	addPrimop(&ReturnPrimopT{})
-	addPrimop(&LoadRegPrimopT{})
-	addPrimop(&MakeLiteralPrimopT{})
-	addPrimop(&IfPrimopT{})
-	addPrimop(&IfLtPrimopT{})
-	addPrimop(&IfEqPrimopT{})
-	addPrimop(&BinopPrimopT{"+"})
-	addPrimop(&BinopPrimopT{"-"})
-	addPrimop(&BinopPrimopT{"*"})
-	addPrimop(&CompPrimopT{"<", "if<", false})
-	addPrimop(&CompPrimopT{">=", "if<", true})
-	addPrimop(&CompPrimopT{"==", "if=", false})
-	addPrimop(&CompPrimopT{"!=", "if=", true})
-	addPrimop(&NotPrimopT{})
-	addPrimop(&LenPrimopT{})
-	addPrimop(&SliceIndexPrimopT{})
-	addPrimop(&PointerRefPrimopT{})
+// For values passed by jumps, which only need to be in some register, as
+// they just pass values along.  The generic primops in base_primop.go also use
+// it for JumpLambda outputs and procedure arguments, which back ends
+// replace with their own register usage.
+var jumpRegisterClass = &RegisterClassT{Name: "jump", Registers: nil}
+var JumpRegUseSpec = &RegUseSpecT{Class: jumpRegisterClass, PhaseOffset: EarlyRegUse}
+
+// A set of registers.
+type RegisterClassT struct {
+	Name string
+	// These are initialized by SetRegisters.
+	Registers     []RegisterT // only those registers that can be allocated
+	RegisterIndex map[RegisterT]int
 }
 
-// No macros...
-
-type ProcLambdaPrimopT struct{}
-
-func (primop *ProcLambdaPrimopT) Name() string             { return "procLambda" }
-func (primop *ProcLambdaPrimopT) SideEffects() bool        { return false }
-func (primop *ProcLambdaPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *ProcLambdaPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	if call.parent == nil {
-		return nil, procOutputSpecs[:len(call.Outputs)]
-	} else {
-		return registerUsageSpec(call, nil, jumpRegUseSpec)
-	}
-}
-func (primop *ProcLambdaPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return call.Next[0], env
-}
-
-type JumpLambdaPrimopT struct {
-}
-
-func (primop *JumpLambdaPrimopT) Name() string             { return "jumpLambda" }
-func (primop *JumpLambdaPrimopT) SideEffects() bool        { return false }
-func (primop *JumpLambdaPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *JumpLambdaPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsageSpec(call, nil, jumpRegUseSpec)
-}
-func (primop *JumpLambdaPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return call.Next[0], env
-}
-
-type LetPrimopT struct{}
-
-func (primop *LetPrimopT) Name() string             { return "let" }
-func (primop *LetPrimopT) SideEffects() bool        { return false }
-func (primop *LetPrimopT) Simplify(call *CallNodeT) { SimplifyLet(call) }
-func (primop *LetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return nil, nil
-}
-func (primop *LetPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	for i, vart := range call.Outputs {
-		env.Set(vart, nodeLambdaValue(call.Inputs[i], env))
-	}
-	return call.Next[0], env
-}
-
-type MakeCellPrimopT struct{}
-
-func (primop *MakeCellPrimopT) Name() string             { return "makeCell" }
-func (primop *MakeCellPrimopT) SideEffects() bool        { return false }
-func (primop *MakeCellPrimopT) Simplify(call *CallNodeT) { SimplifyMakeCell(call) }
-func (primop *MakeCellPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	panic("Generating code for " + primop.Name())
-}
-func (primop *MakeCellPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return nil, env
-}
-
-type CellRefPrimopT struct{}
-
-func (primop *CellRefPrimopT) Name() string             { return "cellRef" }
-func (primop *CellRefPrimopT) SideEffects() bool        { return true }
-func (primop *CellRefPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *CellRefPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	panic("Generating code for " + primop.Name())
-}
-func (primop *CellRefPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return nil, env
-}
-
-type CellSetPrimopT struct{}
-
-func (primop *CellSetPrimopT) Name() string             { return "cellSet" }
-func (primop *CellSetPrimopT) SideEffects() bool        { return true }
-func (primop *CellSetPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *CellSetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	panic("Generating code for " + primop.Name())
-}
-func (primop *CellSetPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return nil, env
-}
-
-type PointerSetPrimopT struct{}
-
-func (primop *PointerSetPrimopT) Name() string             { return "pointerSet" }
-func (primop *PointerSetPrimopT) SideEffects() bool        { return true }
-func (primop *PointerSetPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *PointerSetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return nil, nil
-}
-func (primop *PointerSetPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return call.Next[0], env
-}
-
-type LetrecPrimopT struct{}
-
-func (primop *LetrecPrimopT) Name() string             { return "letrec" }
-func (primop *LetrecPrimopT) SideEffects() bool        { return false }
-func (primop *LetrecPrimopT) Simplify(call *CallNodeT) { SimplifyLetrec(call) }
-func (primop *LetrecPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return nil, nil
-}
-func (primop *LetrecPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	for i, vart := range call.Outputs {
-		env.Set(vart, nodeJumpLambdaValue(call.Inputs[i], env))
-	}
-	return call.Next[0], env
-}
-
-type JumpPrimopT struct{}
-
-func (primop *JumpPrimopT) Name() string             { return "jump" }
-func (primop *JumpPrimopT) SideEffects() bool        { return false }
-func (primop *JumpPrimopT) Simplify(call *CallNodeT) { SimplifyJump(call) }
-func (primop *JumpPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	// The arguments are in registers, including literals, which get
-	// loadReg calls of their own.  The jump target does not need one.
-	inputs, outputs := registerUsageSpec(call, nil, nil)
-	for i := 1; i < len(inputs); i++ {
-		inputs[i] = jumpRegUseSpec
-	}
-	return inputs, outputs
-}
-func (primop *JumpPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	jumpLambda := nodeJumpLambdaValue(call.Inputs[0], env)
-	for i, vart := range jumpLambda.Outputs {
-		env.Set(vart, NodeValue(call.Inputs[i+1], env))
-	}
-	return jumpLambda.Next[0], env
-}
-
-type ProcCallPrimopT struct{}
-
-func (primop *ProcCallPrimopT) Name() string             { return "procCall" }
-func (primop *ProcCallPrimopT) SideEffects() bool        { return true }
-func (primop *ProcCallPrimopT) Simplify(call *CallNodeT) { SimplifyProcCall(call) }
-func (primop *ProcCallPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsageSpec(call, jumpRegUseSpec, outputSpec)
-}
-func (primop *ProcCallPrimopT) CalledProc(call *CallNodeT) *CallNodeT {
-	return CalledLambda(call)
-}
-func (primop *ProcCallPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	procCallLambda := nodeProcLambdaValue(call.Inputs[0], env)
-	env.Set(procCallLambda.Outputs[0], call)
-	for i, vart := range procCallLambda.Outputs[1:] {
-		env.Set(vart, NodeValue(call.Inputs[i+1], env))
-	}
-	return procCallLambda.Next[0], env
-}
-
-type ReturnPrimopT struct{}
-
-func (primop *ReturnPrimopT) Name() string             { return "return" }
-func (primop *ReturnPrimopT) SideEffects() bool        { return false }
-func (primop *ReturnPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *ReturnPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	inputs := make([]*RegUseSpecT, len(call.Inputs))
-	for i := range len(call.Inputs) - 1 {
-		inputs[i+1] = inputSpec
-	}
-	return inputs, nil
-}
-func (primop *ReturnPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	contLambda := nodeLambdaValue(call.Inputs[0], env, CallExit)
-	for i, vart := range contLambda.Outputs {
-		env.Set(vart, NodeValue(call.Inputs[i+1], env))
-	}
-	return contLambda.Next[0], env
-}
-
-// Load a register with an immediage value.
-type LoadRegPrimopT struct{}
-
-func (primop *LoadRegPrimopT) Name() string             { return "loadReg" }
-func (primop *LoadRegPrimopT) SideEffects() bool        { return false }
-func (primop *LoadRegPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *LoadRegPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return nil, nil
-}
-func (primop *LoadRegPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	x := nodeIntValue(call.Inputs[0], env)
-	env.Set(call.Outputs[0], x)
-	return call.Next[0], env
-}
-
-// Load a register with an immediage value.
-type MakeLiteralPrimopT struct{}
-
-func (primop *MakeLiteralPrimopT) Name() string             { return "makeLiteral" }
-func (primop *MakeLiteralPrimopT) SideEffects() bool        { return true }
-func (primop *MakeLiteralPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *MakeLiteralPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
-}
-
-// makeLiteral(k, i1, ..., ik, x, ...) puts each 'x' at the path of
-// indexes before it.  Values here are flat, so every path has one index.
-func (primop *MakeLiteralPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	value := []int{}
-	for i := 0; i < len(call.Inputs); i += 3 {
-		if nodeIntValue(call.Inputs[i], env) != 1 {
-			panic("makeLiteral of a nested literal is not supported here")
-		}
-		index := nodeIntValue(call.Inputs[i+1], env)
-		for len(value) <= index {
-			value = append(value, 0)
-		}
-		value[index] = nodeIntValue(call.Inputs[i+2], env)
-	}
-	env.Set(call.Outputs[0], value)
-	return call.Next[0], env
-}
-
-type IfPrimopT struct{}
-
-func (primop *IfPrimopT) Name() string             { return "if" }
-func (primop *IfPrimopT) SideEffects() bool        { return false }
-func (primop *IfPrimopT) Simplify(call *CallNodeT) { simplifyIf(call) }
-func (primop *IfPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	panic("Generating code for " + primop.Name())
-}
-func (primop *IfPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	if nodeBoolValue(call.Inputs[0], env) {
-		return call.Next[0], env
-	} else {
-		return call.Next[1], env
-	}
-}
-
-func simplifyIf(call *CallNodeT) {
-	x := call.Inputs[0]
-	if IsLiteralNode(x) {
-		value := x.(*LiteralNodeT).Constant()
-		if value.Kind() == constant.Bool {
-			nextIndex := 1
-			if constant.BoolVal(value) {
-				nextIndex = 0
-			}
-			ReplaceNext(call, DetachNext(call.Next[nextIndex]))
-			return
+func (class *RegisterClassT) SetRegisters(allRegisters []RegisterT, usableMask uint64) {
+	registerIndex := map[RegisterT]int{}
+	usable := []RegisterT{}
+	for i, reg := range allRegisters {
+		reg.SetClass(class)
+		if (usableMask>>i)&1 == 1 {
+			registerIndex[reg] = len(usable)
+			usable = append(usable, reg)
 		}
 	}
-	DefaultSimplify(call)
+	class.Registers = usable
+	class.RegisterIndex = registerIndex
 }
 
-type IfLtPrimopT struct{}
+// Use masks for register sets, as is traditional.
+type RegisterSetT uint64
 
-func (primop *IfLtPrimopT) Name() string      { return "if<" }
-func (primop *IfLtPrimopT) SideEffects() bool { return false }
-func (primop *IfLtPrimopT) Simplify(call *CallNodeT) {
-	simplifyCond(call, token.LSS)
+func (set RegisterSetT) Size() int {
+	return bits.OnesCount64(uint64(set))
 }
 
-func (primop *IfLtPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
+// Primops whose calls change the values of some registers, other than
+// those for their outputs, implement this.  Values that are live across
+// such a call cannot be in those registers.
+type ClobbersRegistersT interface {
+	ClobberedRegisters(call *CallNodeT) []RegisterT
 }
 
-func (primop *IfLtPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	x := nodeIntValue(call.Inputs[0], env)
-	y := nodeIntValue(call.Inputs[1], env)
-	if x < y {
-		return call.Next[0], env
-	} else {
-		return call.Next[1], env
+// All of the class's registers.
+func (class *RegisterClassT) NewRegisterSet() RegisterSetT {
+	return RegisterSetT((uint64(1) << len(class.Registers)) - 1)
+}
+
+func (class *RegisterClassT) RemoveRegister(
+	set RegisterSetT,
+	reg RegisterT,
+) RegisterSetT {
+	return set & ^(1 << class.RegisterIndex[reg])
+}
+
+// Return the lowest-numbered register in the set.
+func (class *RegisterClassT) FirstRegister(set RegisterSetT) RegisterT {
+	mask := uint64(set)
+	if mask == 0 {
+		panic("no register available")
 	}
-}
-
-type IfEqPrimopT struct{}
-
-func (primop *IfEqPrimopT) Name() string      { return "if=" }
-func (primop *IfEqPrimopT) SideEffects() bool { return false }
-func (primop *IfEqPrimopT) Simplify(call *CallNodeT) {
-	simplifyCond(call, token.EQL)
-}
-func (primop *IfEqPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
-}
-func (primop *IfEqPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	x := nodeIntValue(call.Inputs[0], env)
-	y := nodeIntValue(call.Inputs[1], env)
-	if x == y {
-		return call.Next[0], env
-	} else {
-		return call.Next[1], env
+	index := bits.TrailingZeros64(mask)
+	reg := class.Registers[index]
+	if reg == nil {
+		panic(fmt.Sprintf("no register %d in class %s", index, class.Name))
 	}
+	return reg
 }
 
-func simplifyCond(call *CallNodeT, tok token.Token) {
-	x := call.Inputs[0]
-	y := call.Inputs[1]
-	if IsLiteralNode(x) && IsLiteralNode(y) {
-		nextIndex := 1
-		if constant.Compare(x.(*LiteralNodeT).Constant(),
-			tok,
-			y.(*LiteralNodeT).Constant()) {
+//----------------------------------------------------------------
 
-			nextIndex = 0
-		}
-		ReplaceNext(call, DetachNext(call.Next[nextIndex]))
-	} else {
-		DefaultSimplify(call)
-	}
-}
-
-type BinopPrimopT struct {
-	MyName string
-}
-
-func (primop *BinopPrimopT) Name() string      { return primop.MyName }
-func (primop *BinopPrimopT) SideEffects() bool { return false }
-func (primop *BinopPrimopT) Simplify(call *CallNodeT) {
-	SimplifyArithBinop(call)
-}
-
-var goOpToken = map[string]token.Token{"+": token.ADD,
-	"-":  token.SUB,
-	"*":  token.MUL,
-	"/":  token.QUO_ASSIGN, // constant.BinaryOp(QUO) gives a rational; QUO_ASSIGN truncates to an integer
-	"%":  token.REM,
-	"&":  token.AND,
-	"|":  token.OR,
-	"^":  token.XOR,
-	"&^": token.AND_NOT,
-}
-
-// Operators whose operands can be swapped.
-var commutativeOps = map[string]bool{"+": true, "*": true, "&": true, "|": true, "^": true}
-
-func SimplifyArithBinop(call *CallNodeT) {
-	x := call.Inputs[0]
-	y := call.Inputs[1]
-	name := call.Primop.Name()
-	CheckDivisor(call)
-	if IsLiteralNode(x) {
-		if IsLiteralNode(y) {
-			xLit := x.(*LiteralNodeT)
-			xLit.Value = constant.BinaryOp(xLit.Constant(),
-				goOpToken[name],
-				y.(*LiteralNodeT).Constant())
-			WrapIntLiteral(xLit)
-			DetachInput(y)
-			RemoveNullInputs(call, 1)
-			call.Primop = LookupPrimop("let")
-			MarkChanged(call)
-			return
-		} else if !IsLiteralNode(y) && commutativeOps[name] {
-			// If only one literal put it second.  This makes code
-			// generation easier and will help with simplifying
-			// expressions like '(x + 3) + 4'.
-			temp := DetachInput(x)
-			AttachInput(call, 0, DetachInput(y))
-			AttachInput(call, 1, temp)
-			MarkChanged(call)
-			return
-		}
-	}
-	DefaultSimplify(call)
-}
-func (primop *BinopPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
-}
-func (primop *BinopPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return evalBinop(call, env)
-}
-
-func evalBinop(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	x := nodeIntValue(call.Inputs[0], env)
-	y := nodeIntValue(call.Inputs[1], env)
-	var z any
-	switch call.Primop.Name() {
-	case "+":
-		z = x + y
-	case "-":
-		z = x - y
-	case "*":
-		z = x * y
-	case "<", ">=", "==", "!=":
-		switch call.Primop.Name() {
-		case "<":
-			z = x < y
-		case ">=":
-			z = x >= y
-		case "==":
-			z = x == y
-		case "!=":
-			z = x != y
-		}
-	}
-	env.Set(call.Outputs[0], z)
-	return call.Next[0], env
-}
-
-type CompPrimopT struct {
-	MyName     string
-	CondPrimop string
-	CondNegate bool
-}
-
-func (primop *CompPrimopT) Name() string      { return primop.MyName }
-func (primop *CompPrimopT) SideEffects() bool { return false }
-func (primop *CompPrimopT) Simplify(call *CallNodeT) {
-	SimplifyBooleanOp(call, primop.CondPrimop, primop.CondNegate)
-}
-func (primop *CompPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	panic("Generating code for " + primop.Name())
-}
-func (primop *CompPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return evalBinop(call, env)
-}
-
-type NotPrimopT struct{}
-
-func (primop *NotPrimopT) Name() string      { return "!" }
-func (primop *NotPrimopT) SideEffects() bool { return false }
-func (primop *NotPrimopT) Simplify(call *CallNodeT) {
-	SimplifyBooleanOp(call, "if", true)
-}
-func (primop *NotPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	panic("Generating code for 'not'")
-}
-func (primop *NotPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	return nil, env
-}
-
-type LenPrimopT struct{}
-
-func (primop *LenPrimopT) Name() string             { return "len" }
-func (primop *LenPrimopT) SideEffects() bool        { return false }
-func (primop *LenPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *LenPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
-}
-func (primop *LenPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	slice := nodeIntSliceValue(call.Inputs[0], env)
-	env.Set(call.Outputs[0], len(slice))
-	return call.Next[0], env
-}
-
-type SliceIndexPrimopT struct{}
-
-func (primop *SliceIndexPrimopT) Name() string             { return "sliceIndex" }
-func (primop *SliceIndexPrimopT) SideEffects() bool        { return false }
-func (primop *SliceIndexPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *SliceIndexPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
-}
-func (primop *SliceIndexPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	slice := nodeIntSliceValue(call.Inputs[0], env)
-	index := nodeIntValue(call.Inputs[1], env)
-	env.Set(call.Outputs[0], &slice[index])
-	return call.Next[0], env
-}
-
-type PointerRefPrimopT struct{}
-
-func (primop *PointerRefPrimopT) Name() string             { return "pointerRef" }
-func (primop *PointerRefPrimopT) SideEffects() bool        { return false }
-func (primop *PointerRefPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
-func (primop *PointerRefPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
-	return registerUsage(call)
-}
-func (primop *PointerRefPrimopT) Evaluate(call *CallNodeT, env EnvT) (*CallNodeT, EnvT) {
-	pointer := nodeIntPointerValue(call.Inputs[0], env)
-	env.Set(call.Outputs[0], *pointer)
-	return call.Next[0], env
+type RegisterT interface {
+	SetClass(*RegisterClassT) // for initialization
+	Class() *RegisterClassT
+	String() string
+	Number() int
 }

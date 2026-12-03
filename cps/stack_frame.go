@@ -98,18 +98,18 @@ func makeFrameBlock() *frameBlockT {
 	return &frameBlockT{}
 }
 
-func (block *frameBlockT) initialize(start *CallNodeT, end *CallNodeT) {
+func (block *frameBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	block.start = start
 	block.end = end
 }
 
-func (block *frameBlockT) addNext(rawNext BasicBlockT) {
+func (block *frameBlockT) AddNext(rawNext BasicBlockT) {
 	next := rawNext.(*frameBlockT)
 	Push(&block.next, next)
 	Push(&next.previous, block)
 }
 
-func (block *frameBlockT) getEnd() *CallNodeT {
+func (block *frameBlockT) GetEnd() *CallNodeT {
 	return block.end
 }
 

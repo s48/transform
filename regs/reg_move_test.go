@@ -1,7 +1,7 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package regs
 
 import (
 	"maps"
@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/s48/transform/cps"
 )
 
 // Put every link in its own chain and assign registers greedily, in a
@@ -56,10 +58,10 @@ func TestMovesRandom(t *testing.T) {
 			available := chain.allowed
 			for other := range chain.conflicts {
 				if other.Register != nil {
-					available = testClass.removeRegister(available, other.Register)
+					available = testClass.RemoveRegister(available, other.Register)
 				}
 			}
-			chain.Register = testClass.firstRegister(available)
+			chain.Register = testClass.FirstRegister(available)
 		}
 		checkAllocation(t, alloc)
 		alloc.markInMemory()
@@ -80,43 +82,43 @@ func TestMovesRandom(t *testing.T) {
 // conditional.
 func TestMovePlacement(t *testing.T) {
 	setTestRegisters(10)
-	x := &VariableT{Name: "x", Id: 1}
-	xs := []*VariableT{x}
+	x := &cps.VariableT{Name: "x", Id: 1}
+	xs := []*cps.VariableT{x}
 	blocks := makeTestBlocks([][]int{{1, 2}, {}, {}})
-	blocks[0].addTestCall(nil, EarlyRegUse, xs, LateRegUse)
-	blocks[0].addTestCall(xs, EarlyRegUse, nil, LateRegUse)
-	blocks[0].addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	blocks[1].addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	blocks[1].addTestCall(xs, EarlyRegUse, nil, LateRegUse)
-	blocks[2].addTestCall(xs, EarlyRegUse, nil, LateRegUse)
+	blocks[0].addTestCall(nil, cps.EarlyRegUse, xs, cps.LateRegUse)
+	blocks[0].addTestCall(xs, cps.EarlyRegUse, nil, cps.LateRegUse)
+	blocks[0].addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	blocks[1].addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	blocks[1].addTestCall(xs, cps.EarlyRegUse, nil, cps.LateRegUse)
+	blocks[2].addTestCall(xs, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := newTestAllocator(blocks)
 	alloc.makeLinks(blocks)
 	for _, chain := range alloc.sortedChains() {
-		chain.Register = testClass.registers[0]
+		chain.Register = testClass.Registers[0]
 	}
 	setRegister := func(link *linkT, i int) RegLocationT {
 		if link.chain == nil {
 			alloc.addChain(newChain(link, testClass))
 			alloc.unchainedLinks.Remove(link)
 		}
-		link.chain.Register = testClass.registers[i]
+		link.chain.Register = testClass.Registers[i]
 		return RegLocationT{Register: link.chain.Register}
 	}
-	definition := setRegister(x.definition, 1)
-	use := setRegister(x.uses[blocks[0].calls[1].Inputs[0]], 2)
+	definition := setRegister(regAlloc(x).definition, 1)
+	use := setRegister(regAlloc(x).uses[blocks[0].calls[1].Inputs[0]], 2)
 	// The use's anchor ends at the call's early point, so the link after it
 	// has to be in the same register.
 	end := setRegister(blocks[0].endLinks[x], 2)
 	top := setRegister(blocks[1].liveLinks[x].link, 4)
 	// Contains no program points, as the use is in the first call.
 	setRegister(blocks[2].liveLinks[x].link, 5)
-	use1 := setRegister(x.uses[blocks[1].end.Inputs[0]], 6)
-	use2 := setRegister(x.uses[blocks[2].end.Inputs[0]], 7)
+	use1 := setRegister(regAlloc(x).uses[blocks[1].end.Inputs[0]], 6)
+	use2 := setRegister(regAlloc(x).uses[blocks[2].end.Inputs[0]], 7)
 
 	alloc.markInMemory()
 	moves, _ := alloc.findMoves(blocks)
 	tests := []struct {
-		call *CallNodeT
+		call *cps.CallNodeT
 		move RegMoveT
 	}{
 		{blocks[0].calls[1], RegMoveT{definition, use}},
@@ -143,26 +145,26 @@ func TestSpillAroundLoop(t *testing.T) {
 	setTestRegisters(2)
 	vars := testVars("a q x y")
 	a, q, x, y := vars[0], vars[1], vars[2], vars[3]
-	xy := []*VariableT{x, y}
-	qs := []*VariableT{q}
+	xy := []*cps.VariableT{x, y}
+	qs := []*cps.VariableT{q}
 
 	entry := makeRegBlock()
-	entry.addTestCall(nil, EarlyRegUse, []*VariableT{a}, LateRegUse)
-	entry.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	entry.addTestCall([]*VariableT{a}, EarlyRegUse, nil, LateRegUse)
+	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{a}, cps.LateRegUse)
+	entry.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	entry.addTestCall([]*cps.VariableT{a}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	loop := makeRegBlock()
-	loop.addTestCall(nil, EarlyRegUse, qs, LateRegUse)
-	loop.addTestCall(nil, EarlyRegUse, xy, LateRegUse)
-	loop.addTestCall(xy, EarlyRegUse, nil, LateRegUse)
+	loop.addTestCall(nil, cps.EarlyRegUse, qs, cps.LateRegUse)
+	loop.addTestCall(nil, cps.EarlyRegUse, xy, cps.LateRegUse)
+	loop.addTestCall(xy, cps.EarlyRegUse, nil, cps.LateRegUse)
 	back := makeRegBlock()
-	back.addTestCall(qs, EarlyRegUse, nil, LateRegUse)
+	back.addTestCall(qs, cps.EarlyRegUse, nil, cps.LateRegUse)
 	exit := makeRegBlock()
-	exit.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	exit.addTestCall(qs, EarlyRegUse, nil, LateRegUse)
+	exit.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	exit.addTestCall(qs, cps.EarlyRegUse, nil, cps.LateRegUse)
 	entry.makeTestJump(loop)
 	back.makeTestJump(loop)
-	loop.addNext(back)
-	loop.addNext(exit)
+	loop.AddNext(back)
+	loop.AddNext(exit)
 
 	blocks := orderBlocks(entry)
 	alloc := allocateTestBlocks(blocks)
@@ -172,8 +174,8 @@ func TestSpillAroundLoop(t *testing.T) {
 		t.Errorf("%d slots, expected 1", frame.NumSlots)
 	}
 	slot := RegLocationT{}
-	store := RegMoveT{RegLocationT{Register: a.Register()}, slot}
-	load := RegMoveT{slot, RegLocationT{Register: q.ReferenceRegister(exit.end.Inputs[0])}}
+	store := RegMoveT{RegLocationT{Register: Register(a)}, slot}
+	load := RegMoveT{slot, RegLocationT{Register: ReferenceRegister(q, exit.end.Inputs[0])}}
 	for _, block := range blocks {
 		for i, call := range block.calls {
 			moves := regMoves[call]
@@ -205,19 +207,19 @@ func TestUnusedOutputs(t *testing.T) {
 	vars := testVars("a p q")
 	a, p, q := vars[0], vars[1], vars[2]
 	entry := makeRegBlock()
-	entry.addTestCall(nil, EarlyRegUse, []*VariableT{a}, LateRegUse)
-	entry.addTestCall([]*VariableT{a, a}, EarlyRegUse, nil, LateRegUse)
+	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{a}, cps.LateRegUse)
+	entry.addTestCall([]*cps.VariableT{a, a}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	loop := makeRegBlock()
-	loop.addTestCall(nil, EarlyRegUse, []*VariableT{p, q}, LateRegUse)
-	loop.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+	loop.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{p, q}, cps.LateRegUse)
+	loop.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	back := makeRegBlock()
-	back.addTestCall([]*VariableT{q, p}, EarlyRegUse, nil, LateRegUse)
+	back.addTestCall([]*cps.VariableT{q, p}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	exit := makeRegBlock()
-	exit.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+	exit.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	entry.makeTestJump(loop)
 	back.makeTestJump(loop)
-	loop.addNext(back)
-	loop.addNext(exit)
+	loop.AddNext(back)
+	loop.AddNext(exit)
 	blocks := orderBlocks(entry)
 	alloc := newTestAllocator(blocks)
 	alloc.makeLinks(blocks)
@@ -226,10 +228,10 @@ func TestUnusedOutputs(t *testing.T) {
 	}
 
 	// They are needed if either one is used.
-	exit.addTestCall([]*VariableT{q}, EarlyRegUse, nil, LateRegUse)
+	exit.addTestCall([]*cps.VariableT{q}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc = newTestAllocator(blocks)
 	alloc.makeLinks(blocks)
-	for _, vart := range []*VariableT{p, q} {
+	for _, vart := range []*cps.VariableT{p, q} {
 		if loop.liveLinks[vart] == nil || back.endLinks[vart] == nil {
 			t.Errorf("%s should be live", vart.Name)
 		}
@@ -239,7 +241,7 @@ func TestUnusedOutputs(t *testing.T) {
 // Link a leads to b and c, b and c to d, and c also to e.
 func TestSpillUp(t *testing.T) {
 	setTestRegisters(2)
-	vart := &VariableT{Name: "v"}
+	vart := &cps.VariableT{Name: "v"}
 	links := make([]*linkT, 5)
 	for i := range links {
 		links[i] = &linkT{id: i, variable: vart}
@@ -278,21 +280,21 @@ func TestFixedRegisters(t *testing.T) {
 	vars := testVars("x y")
 	x, y := vars[0], vars[1]
 	block := makeRegBlock()
-	block.addTestCall(nil, EarlyRegUse, []*VariableT{x}, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x}, cps.LateRegUse)
 	setTestFixed(block.outputSpecs[0])
-	block.addTestCall([]*VariableT{x}, EarlyRegUse, []*VariableT{y}, LateRegUse)
+	block.addTestCall([]*cps.VariableT{x}, cps.EarlyRegUse, []*cps.VariableT{y}, cps.LateRegUse)
 	setTestFixed(block.inputSpecs[1])
 	setTestFixed(block.outputSpecs[1])
 	block.end.Primop = testCallPrimopT{}
-	block.addTestCall([]*VariableT{x, y}, EarlyRegUse, nil, LateRegUse)
+	block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := allocateTestBlocks([]*regBlockT{block})
 	checkAllocation(t, alloc)
 	regMoves, frame := alloc.findMoves([]*regBlockT{block})
 	calls := block.calls
 	fixed := RegLocationT{Register: testFixedRegisters[0]}
-	xRegister := RegLocationT{Register: x.ReferenceRegister(calls[2].Inputs[0])}
-	yRegister := RegLocationT{Register: y.ReferenceRegister(calls[2].Inputs[1])}
-	expected := map[*CallNodeT]RegMovesT{
+	xRegister := RegLocationT{Register: ReferenceRegister(x, calls[2].Inputs[0])}
+	yRegister := RegLocationT{Register: ReferenceRegister(y, calls[2].Inputs[1])}
+	expected := map[*cps.CallNodeT]RegMovesT{
 		calls[1]: {Before: []RegMoveT{{fixed, xRegister}}, At: []RegMoveT{{xRegister, fixed}}},
 		calls[2]: {Before: []RegMoveT{{fixed, yRegister}}},
 	}
@@ -317,10 +319,10 @@ func TestFixedToFixed(t *testing.T) {
 	setTestRegisters(4)
 	vars := testVars("y")
 	block := makeRegBlock()
-	block.addTestCall(nil, EarlyRegUse, vars, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, vars, cps.LateRegUse)
 	setTestFixed(block.outputSpecs[0])
-	block.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	block.addTestCall(vars, EarlyRegUse, nil, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 	setTestFixed(block.inputSpecs[2])
 	alloc := allocateTestBlocks([]*regBlockT{block})
 	regMoves, frame := alloc.findMoves([]*regBlockT{block})
@@ -339,12 +341,12 @@ func TestFixedPreference(t *testing.T) {
 	vars := testVars("x y z")
 	x, y, z := vars[0], vars[1], vars[2]
 	block := makeRegBlock()
-	block.addTestCall(nil, EarlyRegUse, []*VariableT{x, y}, LateRegUse)
-	block.addTestCall([]*VariableT{y, x}, EarlyRegUse, []*VariableT{z}, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y}, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{y, x}, cps.EarlyRegUse, []*cps.VariableT{z}, cps.LateRegUse)
 	setTestFixed(block.inputSpecs[1])
 	setTestFixed(block.outputSpecs[1])
 	block.end.Primop = testCallPrimopT{}
-	block.addTestCall([]*VariableT{z}, EarlyRegUse, nil, LateRegUse)
+	block.addTestCall([]*cps.VariableT{z}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := allocateTestBlocks([]*regBlockT{block})
 	checkAllocation(t, alloc)
 	regMoves, _ := alloc.findMoves([]*regBlockT{block})
@@ -353,8 +355,8 @@ func TestFixedPreference(t *testing.T) {
 			t.Errorf("unexpected moves at %v: %v", call, *moves)
 		}
 	}
-	if x.Register() != testFixedRegisters[1] || y.Register() != testFixedRegisters[0] ||
-		z.ReferenceRegister(block.end.Inputs[0]) != testFixedRegisters[0] {
+	if Register(x) != testFixedRegisters[1] || Register(y) != testFixedRegisters[0] ||
+		ReferenceRegister(z, block.end.Inputs[0]) != testFixedRegisters[0] {
 		t.Errorf("values are not in their fixed registers")
 	}
 	simulate(t, rand.New(rand.NewSource(1)), block, regMoves, 1)
@@ -364,19 +366,19 @@ func TestFixedPreference(t *testing.T) {
 // more gets it, even if it is not assigned first.
 func TestPreferencePrecedence(t *testing.T) {
 	setTestRegisters(4)
-	r1 := testClass.registers[1]
+	r1 := testClass.Registers[1]
 	for _, weights := range [][2]int{{1, 2}, {2, 1}} {
 		a := newChain(&linkT{}, testClass)
 		b := newChain(&linkT{}, testClass)
 		a.conflicts.Add(b)
 		b.conflicts.Add(a)
-		preferences := map[*chainT]map[RegisterT]int{
+		preferences := map[*chainT]map[cps.RegisterT]int{
 			a: {r1: weights[0]},
 			b: {r1: weights[1]},
 		}
-		all := testClass.newRegisterSet()
+		all := testClass.NewRegisterSet()
 		a.Register = chooseRegister(a, all, preferences)
-		b.Register = chooseRegister(b, testClass.removeRegister(all, a.Register), preferences)
+		b.Register = chooseRegister(b, testClass.RemoveRegister(all, a.Register), preferences)
 		winner := a
 		if weights[0] < weights[1] {
 			winner = b
@@ -400,29 +402,29 @@ func TestPreferenceLoopDepth(t *testing.T) {
 			r, tv = vars[1], vars[0]
 		}
 		entry := makeRegBlock()
-		entry.addTestCall(nil, EarlyRegUse, []*VariableT{r}, LateRegUse)
-		entry.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+		entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{r}, cps.LateRegUse)
+		entry.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 		loop := makeRegBlock()
-		loop.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-		loop.addTestCall(nil, EarlyRegUse, []*VariableT{tv}, LateRegUse)
-		loop.addTestCall([]*VariableT{tv}, EarlyRegUse, nil, LateRegUse)
+		loop.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+		loop.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{tv}, cps.LateRegUse)
+		loop.addTestCall([]*cps.VariableT{tv}, cps.EarlyRegUse, nil, cps.LateRegUse)
 		setTestFixed(loop.inputSpecs[2])
 		loop.end.Primop = testCallPrimopT{}
 		back := makeRegBlock()
-		back.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+		back.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 		exit := makeRegBlock()
-		exit.addTestCall([]*VariableT{r}, EarlyRegUse, nil, LateRegUse)
+		exit.addTestCall([]*cps.VariableT{r}, cps.EarlyRegUse, nil, cps.LateRegUse)
 		setTestFixed(exit.inputSpecs[0])
 		entry.makeTestJump(loop)
 		back.makeTestJump(loop)
-		loop.addNext(back)
-		loop.addNext(exit)
+		loop.AddNext(back)
+		loop.AddNext(exit)
 		blocks := orderBlocks(entry)
 		alloc := allocateTestBlocks(blocks)
 		checkAllocation(t, alloc)
 		fixed := testFixedRegisters[0]
-		if tv.Register() != fixed || r.Register() == fixed {
-			t.Errorf("%s: t is in %s and r in %s", order, tv.Register(), r.Register())
+		if Register(tv) != fixed || Register(r) == fixed {
+			t.Errorf("%s: t is in %s and r in %s", order, Register(tv), Register(r))
 		}
 		useAllocatedFixed(false)
 	}
@@ -436,10 +438,10 @@ func TestInputsLiveAfter(t *testing.T) {
 	vars := testVars("x y z")
 	x, y, z := vars[0], vars[1], vars[2]
 	block := makeRegBlock()
-	block.addTestCall(nil, EarlyRegUse, []*VariableT{x, y}, LateRegUse)
-	block.addTestCall([]*VariableT{x, y}, EarlyRegUse, []*VariableT{z}, LateRegUse)
-	block.addTestCall([]*VariableT{z, x}, EarlyRegUse, nil, LateRegUse)
-	block.addTestCall([]*VariableT{y}, EarlyRegUse, nil, LateRegUse)
+	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y}, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse, []*cps.VariableT{z}, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{z, x}, cps.EarlyRegUse, nil, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{y}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := allocateTestBlocks([]*regBlockT{block})
 	checkAllocation(t, alloc)
 	regMoves, frame := alloc.findMoves([]*regBlockT{block})
@@ -453,23 +455,23 @@ func TestInputsLiveAfter(t *testing.T) {
 // the loop without reaching an anchor.  It used to be left in memory.
 func TestFixedUseInLoop(t *testing.T) {
 	setTestRegisters(4)
-	v := &VariableT{Name: "v", Id: 1}
+	v := &cps.VariableT{Name: "v", Id: 1}
 	entry := makeRegBlock()
-	entry.addTestCall(nil, EarlyRegUse, []*VariableT{v}, LateRegUse)
-	entry.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{v}, cps.LateRegUse)
+	entry.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	loop := makeRegBlock()
-	loop.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
-	loop.addTestCall([]*VariableT{v}, EarlyRegUse, nil, LateRegUse)
+	loop.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
+	loop.addTestCall([]*cps.VariableT{v}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	setTestFixed(loop.inputSpecs[1])
 	loop.end.Primop = testCallPrimopT{}
 	back := makeRegBlock()
-	back.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+	back.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	exit := makeRegBlock()
-	exit.addTestCall(nil, EarlyRegUse, nil, LateRegUse)
+	exit.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	entry.makeTestJump(loop)
 	back.makeTestJump(loop)
-	loop.addNext(back)
-	loop.addNext(exit)
+	loop.AddNext(back)
+	loop.AddNext(exit)
 	blocks := orderBlocks(entry)
 	alloc := allocateTestBlocks(blocks)
 	checkAllocation(t, alloc)
@@ -502,7 +504,7 @@ func TestFixedRegisterRules(t *testing.T) {
 		setup   func(block *regBlockT)
 	}{
 		{"mixed inputs", "both fixed and non-fixed", func(block *regBlockT) {
-			block.inputSpecs[1][0] = &RegUseSpecT{PhaseOffset: EarlyRegUse, Class: testClass,
+			block.inputSpecs[1][0] = &cps.RegUseSpecT{PhaseOffset: cps.EarlyRegUse, Class: testClass,
 				Fixed: testFixedRegisters[0]}
 			block.end.Primop = testCallPrimopT{}
 		}},
@@ -510,7 +512,7 @@ func TestFixedRegisterRules(t *testing.T) {
 		{"unclobbered output", "of a fixed output", func(block *regBlockT) { setTestFixed(block.outputSpecs[1]) }},
 		{"early output", "early fixed output", func(block *regBlockT) {
 			setTestFixed(block.outputSpecs[1])
-			block.outputSpecs[1][0].PhaseOffset = EarlyRegUse
+			block.outputSpecs[1][0].PhaseOffset = cps.EarlyRegUse
 			block.end.Primop = testCallPrimopT{}
 		}},
 	}
@@ -520,10 +522,10 @@ func TestFixedRegisterRules(t *testing.T) {
 			vars := testVars("x y z")
 			x, y, z := vars[0], vars[1], vars[2]
 			block := makeRegBlock()
-			block.addTestCall(nil, EarlyRegUse, []*VariableT{x, y}, LateRegUse)
-			block.addTestCall([]*VariableT{x, y}, EarlyRegUse, []*VariableT{z}, LateRegUse)
+			block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y}, cps.LateRegUse)
+			block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse, []*cps.VariableT{z}, cps.LateRegUse)
 			test.setup(block)
-			block.addTestCall([]*VariableT{x, y, z}, EarlyRegUse, nil, LateRegUse)
+			block.addTestCall([]*cps.VariableT{x, y, z}, cps.EarlyRegUse, nil, cps.LateRegUse)
 			defer func() {
 				message, _ := recover().(string)
 				if !strings.Contains(message, test.message) {
