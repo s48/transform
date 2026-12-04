@@ -18,35 +18,19 @@ import (
 // Keeping track of where we are in the Go AST.
 
 type envT struct {
+	// Lexical environment ----------------
+
+	// types.Obj -> the lexically-bound variables, one for each part of
+	// the object's type
+	bindings map[types.Object][]*VariableT
 	// A stack of continuation variables to call at returns.
 	returnVars util.StackT[*VariableT]
 	// A stack, in step with returnVars, of the identifiers of the
 	// current procedure's named results, or nil if they are not named.
 	// A 'return' with no values returns these variables' values.
 	namedResults util.StackT[[]*ast.Ident]
-	// Type information from the Go front end.
-	typeInfo *types.Info
-	// The types of the 'nil's, found by findNilTypes.
-	nilTypes map[*ast.Ident]types.Type
-	// types.Obj -> package variable
-	packageBindings BindingsT
-	// collect package variables as they are referenced
-	newPackageVars []*VariableT
-	// Procedures made by the front end, such as the forwarders for method
-	// expressions, by name, and those not yet added to the package.
-	madeProcs    map[string]*VariableT
-	newMadeProcs []madeProcT
-	// types.Obj -> the lexically-bound variables, one for each part of
-	// the object's type
-	bindings map[types.Object][]*VariableT
-	// The parts of a value of a type (see FrontEndT.parts).
-	parts func(types.Type) []types.Type
-	// The local variables whose addresses are taken and whose types
-	// have several parts (see findAddressTaken).
-	addressTaken util.SetT[types.Object]
 	// For adding 'makeCell' calls at the beginning.
 	currentBlock util.StackT[*CallsT]
-
 	// Variables bound to 'continue', 'break', and 'fallthrough'
 	// continuations.  There are stacks with the current values on
 	// top, for 'break' and 'continuation' statements without labels,
@@ -57,6 +41,24 @@ type envT struct {
 	// These are not yet in use.
 	continueBindings BindingsT
 	breakBindings    BindingsT
+
+	// This top-level form ----------------
+	// The local variables whose addresses are taken and whose types
+	// have several parts (see findAddressTaken).
+	addressTaken util.SetT[types.Object]
+	// The types of the 'nil's in this form, found by findNilTypes.
+	nilTypes map[*ast.Ident]types.Type
+
+	// Package environment ----------------
+	frontEnd *FrontEndT
+
+	// Frontend state ----------------
+	// collect package variables as they are referenced
+	newPackageVars []*VariableT
+	// Procedures made by the front end, such as the forwarders for method
+	// expressions, by name, and those not yet added to the package.
+	madeProcs    map[string]*VariableT
+	newMadeProcs []madeProcT
 }
 
 type BindingsT map[types.Object]*VariableT
@@ -75,15 +77,13 @@ type BindingsT map[types.Object]*VariableT
 // a second one for break, and a third for continue.  At this point we don't
 // handle labels for break and continue.
 
-func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT, parts func(types.Type) []types.Type) *envT {
+func MakeEnv(frontEnd *FrontEndT) *envT {
 	return &envT{
-		typeInfo:         typeInfo,
-		packageBindings:  pkgBindings,
+		frontEnd:         frontEnd,
 		newPackageVars:   nil,
 		madeProcs:        map[string]*VariableT{},
 		nilTypes:         map[*ast.Ident]types.Type{},
 		bindings:         map[types.Object][]*VariableT{},
-		parts:            parts,
 		addressTaken:     util.NewSet[types.Object](),
 		continueBindings: BindingsT{},
 		breakBindings:    BindingsT{}}
@@ -94,7 +94,7 @@ func MakeEnv(typeInfo *types.Info, pkgBindings BindingsT, parts func(types.Type)
 // the constantParts primop, which the back end provides.
 func (env *envT) constantValue(value constant.Value, typ types.Type, pos token.Pos, calls *CallsT) valueT {
 	literal := MakeLiteral(value, typ)
-	if len(env.parts(typ)) == 1 {
+	if len(env.frontEnd.parts(typ)) == 1 {
 		return valueT{literal}
 	}
 	return makeExprTypeCall("constantParts", pos, typ, env, calls, literal)[0]
@@ -119,7 +119,7 @@ func (env *envT) bindZeroVar(ident *ast.Ident, calls *CallsT) {
 // New variables named 'name', one for each part of a value of type
 // 'typ', with the source position 'source', if any.
 func (env *envT) makePartVars(name string, typ types.Type, source ...token.Pos) []*VariableT {
-	parts := env.parts(typ)
+	parts := env.frontEnd.parts(typ)
 	vars := make([]*VariableT, len(parts))
 	for i, part := range parts {
 		vars[i] = MakeVariable(name, part, source...)
@@ -132,7 +132,7 @@ func (env *envT) partsTuple(tuple *types.Tuple) *types.Tuple {
 	vars := []*types.Var{}
 	split := false
 	for i := range tuple.Len() {
-		parts := env.parts(tuple.At(i).Type())
+		parts := env.frontEnd.parts(tuple.At(i).Type())
 		if len(parts) != 1 {
 			split = true
 		}
@@ -150,7 +150,7 @@ func (env *envT) partsTuple(tuple *types.Tuple) *types.Tuple {
 // for each part of its type, or, if its address is taken, to one for
 // all of it (see findAddressTaken).
 func (env *envT) bindIdent(ident *ast.Ident) []*VariableT {
-	obj := env.typeInfo.ObjectOf(ident)
+	obj := env.frontEnd.TypesInfo.ObjectOf(ident)
 	if obj == nil {
 		panic("no type object for identifier '" + ident.Name + "'")
 	}
@@ -171,16 +171,14 @@ func (env *envT) bindIdent(ident *ast.Ident) []*VariableT {
 func findAddressTaken(decl *ast.FuncDecl, env *envT) {
 	ast.Inspect(decl, func(node ast.Node) bool {
 		unary, isUnary := node.(*ast.UnaryExpr)
-		if !isUnary || unary.Op != token.AND {
-			return true
-		}
-		ident, isIdent := ast.Unparen(unary.X).(*ast.Ident)
-		if !isIdent {
-			return true
-		}
-		obj := env.typeInfo.Uses[ident]
-		if obj != nil && 1 < len(env.parts(obj.Type())) {
-			env.addressTaken.Add(obj)
+		if isUnary && unary.Op == token.AND {
+			ident, isIdent := ast.Unparen(unary.X).(*ast.Ident)
+			if isIdent {
+				obj := env.frontEnd.TypesInfo.Uses[ident]
+				if obj != nil && 1 < len(env.frontEnd.parts(obj.Type())) {
+					env.addressTaken.Add(obj)
+				}
+			}
 		}
 		return true
 	})
@@ -230,7 +228,7 @@ func (env *envT) addMakeCell(vart *VariableT) {
 // The variables bound to 'ident': a local's, one for each part of its
 // type, or a package-level one's, or nil if it isn't bound.
 func (env *envT) lookupVars(ident *ast.Ident) []*VariableT {
-	obj := env.typeInfo.ObjectOf(ident)
+	obj := env.frontEnd.TypesInfo.ObjectOf(ident)
 	if obj == nil {
 		return nil
 	}
@@ -238,7 +236,7 @@ func (env *envT) lookupVars(ident *ast.Ident) []*VariableT {
 	if found {
 		return vars
 	}
-	vart := env.packageBindings[obj]
+	vart := env.frontEnd.Bindings[obj]
 	if vart != nil {
 		return []*VariableT{vart}
 	}
@@ -258,7 +256,7 @@ func (env *envT) lookupObj(obj types.Object) *VariableT {
 	if obj == nil {
 		return nil
 	}
-	return env.packageBindings[obj]
+	return env.frontEnd.Bindings[obj]
 }
 
 // The parts of one Go value, a node for each (see FrontEndT.parts).

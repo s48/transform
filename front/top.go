@@ -365,8 +365,9 @@ func (frontEnd *FrontEndT) CompiledPackage() *PackageT {
 }
 
 // Whether 'decl' is a function of the package being compiled.
-func (frontEnd *FrontEndT) isCompiled(decl *ast.FuncDecl) bool {
-	return frontEnd.TypesInfo.Defs[decl.Name].Pkg() == frontEnd.CompiledPackage().TypesPackage
+func (frontEnd *FrontEndT) isImported(decl *ast.FuncDecl) bool {
+	return frontEnd.TypesInfo.Defs[decl.Name].Pkg() !=
+		frontEnd.CompiledPackage().TypesPackage
 }
 
 // The variables of the functions of the package being compiled, in
@@ -375,7 +376,7 @@ func (frontEnd *FrontEndT) isCompiled(decl *ast.FuncDecl) bool {
 func (frontEnd *FrontEndT) CompiledFuncs() []*VariableT {
 	vars := []*VariableT{}
 	for vart, decl := range frontEnd.Funcs {
-		if frontEnd.isCompiled(decl) {
+		if !frontEnd.isImported(decl) {
 			Push(&vars, vart)
 		}
 	}
@@ -413,20 +414,19 @@ func (frontEnd *FrontEndT) ImportHeight() int {
 
 // ----------------------------------------------------------------
 
-// Converts the procedures in 'roots' and those they refer to, in that
-// order, other than those in other packages, which are compiled
-// separately.
+// Converts the procedures in 'roots' and anything else in the
+// package that they refer to.
 func (frontEnd *FrontEndT) ConvertFuncs(
 	roots []*VariableT,
 	debug bool,
 ) ([]*VariableT, []*CallNodeT) {
-	env := MakeEnv(frontEnd.TypesInfo, frontEnd.Bindings, frontEnd.parts)
+	env := MakeEnv(frontEnd)
 	vars := []*VariableT{}
 	vals := []*CallNodeT{}
 	converted := NewSet[*VariableT]()
 	convertFunc := func(vart *VariableT) {
 		funcDecl := frontEnd.Funcs[vart]
-		if converted.Contains(vart) || funcDecl == nil || !frontEnd.isCompiled(funcDecl) {
+		if converted.Contains(vart) || funcDecl == nil || frontEnd.isImported(funcDecl) {
 			return
 		}
 		converted.Add(vart)
@@ -455,7 +455,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 		Push(&vars, vart)
 		Push(&vals, val)
 	}
-	for _, root := range roots {
+	for _, root := range roots { //frontEnd.CompiledFuncs() {
 		convertFunc(root)
 	}
 	// Keep adding functions as they are referenced, and the procedures

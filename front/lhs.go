@@ -55,12 +55,12 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		for i, vart := range vars {
 			parts[i] = localVarLhs(env, vart, x.NamePos, isNew)
 		}
-		return &partsLhsT{parts, env.typeInfo.ObjectOf(x).Type()}
+		return &partsLhsT{parts, env.frontEnd.TypesInfo.ObjectOf(x).Type()}
 	case *ast.IndexExpr:
 		// The indexed value's parts, followed by the index.
 		args := cpsArguments([]ast.Expr{x.X, x.Index}, env, calls)
 		xValue := args[0]
-		xType := env.typeInfo.Types[x.X].Type
+		xType := env.frontEnd.TypesInfo.Types[x.X].Type
 		if len(xValue) == 1 {
 			xValue[0], xType = derefArrayPointer(xValue[0], xType, calls)
 		}
@@ -106,7 +106,7 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		return cpsFieldLhs(x, env, calls)
 	case *ast.StarExpr:
 		pointer := cpsExpr(x.X, env, calls)[0].single()
-		pointerType := env.typeInfo.Types[x.X].Type
+		pointerType := env.frontEnd.TypesInfo.Types[x.X].Type
 		valueType := pointerType.Underlying().(*types.Pointer).Elem()
 		if isAggregateType(valueType) {
 			// See the R-value case in cpsExpr.
@@ -130,12 +130,12 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 // step is fieldPointer(struct, i), giving the field's address, which
 // for an aggregate field is its value.
 func cpsFieldLhs(x *ast.SelectorExpr, env *envT, calls *CallsT) LhsT {
-	selection := env.typeInfo.Selections[x]
+	selection := env.frontEnd.TypesInfo.Selections[x]
 	if selection == nil || selection.Kind() != types.FieldVal {
 		panic(fmt.Sprintf("unsupported selector expression at %s", source(x.Pos())))
 	}
 	value := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
-	return cpsFieldPath(env, value, env.typeInfo.Types[x.X].Type, selection.Index(), x.Sel.Pos(), calls)
+	return cpsFieldPath(env, value, env.frontEnd.TypesInfo.Types[x.X].Type, selection.Index(), x.Sel.Pos(), calls)
 }
 
 // The L-value at the end of a path of field indexes starting from

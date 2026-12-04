@@ -72,10 +72,10 @@ func makeParamVars(fields []*ast.Field, env *envT, calls *CallsT) []*VariableT {
 	vars := []*VariableT{}
 	for _, field := range fields {
 		if len(field.Names) == 0 {
-			vars = append(vars, env.makePartVars("_", env.typeInfo.Types[field.Type].Type)...)
+			vars = append(vars, env.makePartVars("_", env.frontEnd.TypesInfo.Types[field.Type].Type)...)
 		}
 		for _, ident := range field.Names {
-			paramVarType := env.typeInfo.Defs[ident].Type() // .Underlying()
+			paramVarType := env.frontEnd.TypesInfo.Defs[ident].Type() // .Underlying()
 			paramVars := env.makePartVars(ident.Name, paramVarType)
 			vars = append(vars, paramVars...)
 			env.bindLocalVarToValue(ident, references(paramVars), true, calls)
@@ -140,7 +140,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			rhs := cpsExpr(x.Rhs[0], env, calls)[0]
 			lhs := cpsLhs(x.Lhs[0], false, env, calls)
 			before := lhs.read(calls)
-			primop := binaryPrimop(opAssignPrimops[x.Tok], env.typeInfo.Types[x.Lhs[0]].Type)
+			primop := binaryPrimop(opAssignPrimops[x.Tok], env.frontEnd.TypesInfo.Types[x.Lhs[0]].Type)
 			after := makeExprCall(primop, x.TokPos, x.Lhs[0], env, calls, slices.Concat(before, rhs)...)[0]
 			lhs.write(after, calls)
 		default:
@@ -176,7 +176,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 		if x.Tok == token.DEC {
 			delta = big.NewInt(-1)
 		}
-		deltaNode := MakeLiteral(delta, env.typeInfo.Types[x.X].Type)
+		deltaNode := MakeLiteral(delta, env.frontEnd.TypesInfo.Types[x.X].Type)
 		before := lhs.read(calls).single()
 		after := makeExprCall("+", x.TokPos, x.X, env, calls, before, deltaNode)[0]
 		lhs.write(after, calls)
@@ -306,7 +306,7 @@ func cpsBlock(statements []ast.Stmt, env *envT, calls *CallsT) {
 func cpsBlockLabels(labels []*ast.Ident, blocks [][]ast.Stmt, env *envT, calls *CallsT) {
 	vars := []*VariableT{}
 	for _, label := range labels {
-		obj := env.typeInfo.ObjectOf(label)
+		obj := env.frontEnd.TypesInfo.ObjectOf(label)
 		labelVar := MakeVariable(label.Name, obj.Type(), label.Pos())
 		env.bindings[obj] = []*VariableT{labelVar}
 		// A label's types.Object has no type (it is Typ[Invalid]).  The
@@ -612,7 +612,7 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	// values.
 	var rangeLimit NodeT
 	indexPrimop := ""
-	rangeType := env.typeInfo.Types[rangeStmt.X].Type
+	rangeType := env.frontEnd.TypesInfo.Types[rangeStmt.X].Type
 	_, isArrayPointer := arrayPointerElem(rangeType)
 	if len(rangeVal) == 1 {
 		rangeVal[0], rangeType = derefArrayPointer(rangeVal[0], rangeType, calls)
@@ -739,7 +739,7 @@ func cleanExpr(astNode ast.Expr, env *envT) ast.Expr {
 	case *ast.IndexExpr:
 		// If this is a generic being applied to a type we ignore the
 		// index.  The type checker has already taken it into account.
-		if env.typeInfo.Types[x.Index].IsType() {
+		if env.frontEnd.TypesInfo.Types[x.Index].IsType() {
 			return cleanExpr(x.X, env)
 		}
 	}
@@ -755,7 +755,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 		return []valueT{cpsIdent(x, false, env, calls)}
 	case *ast.BasicLit:
 		// Integers, characters, and strings.  go/types has the value.
-		typeAndValue := env.typeInfo.Types[x]
+		typeAndValue := env.frontEnd.TypesInfo.Types[x]
 		if typeAndValue.Value == nil {
 			panic(fmt.Sprintf("unrecognized BasicLit type %v '%s' at %s",
 				x.Kind, x.Value, source(x.Pos())))
@@ -777,7 +777,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 			// aggregate's location is its data, which is also its
 			// value (see PointerLhsT), so only the type changes.
 			operand := ast.Unparen(x.X)
-			operandType := env.typeInfo.Types[operand].Type
+			operandType := env.frontEnd.TypesInfo.Types[operand].Type
 			literal, isLiteral := operand.(*ast.CompositeLit)
 			if isLiteral {
 				// &T{...} is a pointer to a new T.  The literal is newly
@@ -840,7 +840,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 				return results
 			}
 			inputs := cpsArguments([]ast.Expr{x.X, x.Y}, env, calls)
-			primop := binaryPrimop(x.Op.String(), env.typeInfo.Types[x.X].Type)
+			primop := binaryPrimop(x.Op.String(), env.frontEnd.TypesInfo.Types[x.X].Type)
 			return makeExprCall(primop, x.OpPos, x, env, calls, flatten(inputs)...)
 		}
 	case *ast.IndexExpr:
@@ -849,13 +849,13 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 		return cpsCallExpr(x, env, calls)
 	case *ast.ArrayType:
 		// The type of the expression is the type expression.
-		return []valueT{{MakeLiteral(nil, env.typeInfo.Types[x].Type)}}
+		return []valueT{{MakeLiteral(nil, env.frontEnd.TypesInfo.Types[x].Type)}}
 	case *ast.SliceExpr:
 		// slice(x, low, high, max), with the defaults filled in, where x
 		// is all of the parts of the value being sliced.  The back end
 		// checks the bounds.
 		value := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
-		valueType := env.typeInfo.Types[x.X].Type
+		valueType := env.frontEnd.TypesInfo.Types[x.X].Type
 		if len(value) == 1 {
 			value[0], valueType = derefArrayPointer(value[0], valueType, calls)
 		}
@@ -897,10 +897,10 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 		max := bound(x.Max, capacity)
 		return makeExprCall("slice", x.Lbrack, x, env, calls, append(value, low, high, max)...)
 	case *ast.FuncLit: // .Type *FuncType   .Body *BlockStmt
-		return []valueT{{CpsFunc("@", nil, x.Type, x.Body, env.typeInfo.Types[x].Type, env)}}
+		return []valueT{{CpsFunc("@", nil, x.Type, x.Body, env.frontEnd.TypesInfo.Types[x].Type, env)}}
 	case *ast.SelectorExpr:
 		// 'const' from another package
-		typeAndValue := env.typeInfo.Types[x]
+		typeAndValue := env.frontEnd.TypesInfo.Types[x]
 		if typeAndValue.IsValue() && typeAndValue.Value != nil {
 			return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, x.Pos(), calls)}
 		}
@@ -908,7 +908,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 			// A variable or function of another package.
 			return []valueT{cpsIdent(x.Sel, false, env, calls)}
 		}
-		selection := env.typeInfo.Selections[x]
+		selection := env.frontEnd.TypesInfo.Selections[x]
 		if selection != nil && selection.Kind() == types.FieldVal {
 			return []valueT{cpsFieldLhs(x, env, calls).read(calls)}
 		}
@@ -961,7 +961,7 @@ func cpsCompositeLit(x *ast.CompositeLit, env *envT, calls *CallsT) []valueT {
 // literal being made.
 func cpsLiteralElements(x *ast.CompositeLit, path []int64, inputs *[]NodeT, env *envT, calls *CallsT) {
 	intType := types.Typ[types.Int]
-	structType, isStruct := env.typeInfo.Types[x].Type.Underlying().(*types.Struct)
+	structType, isStruct := env.frontEnd.TypesInfo.Types[x].Type.Underlying().(*types.Struct)
 	index := int64(0)
 	for _, elt := range x.Elts {
 		keyValue, isKeyed := elt.(*ast.KeyValueExpr)
@@ -970,13 +970,13 @@ func cpsLiteralElements(x *ast.CompositeLit, path []int64, inputs *[]NodeT, env 
 			if isStruct {
 				index = structFieldIndex(structType, keyValue.Key.(*ast.Ident).Name)
 			} else {
-				key := env.typeInfo.Types[keyValue.Key].Value
+				key := env.frontEnd.TypesInfo.Types[keyValue.Key].Value
 				index, _ = constant.Int64Val(constant.ToInt(key))
 			}
 		}
 		eltPath := append(slices.Clone(path), index)
 		nested, isNested := ast.Unparen(elt).(*ast.CompositeLit)
-		if isNested && isStoredInPlace(env.typeInfo.Types[nested].Type) {
+		if isNested && isStoredInPlace(env.frontEnd.TypesInfo.Types[nested].Type) {
 			cpsLiteralElements(nested, eltPath, inputs, env, calls)
 		} else {
 			value := cpsArguments([]ast.Expr{elt}, env, calls)[0]
@@ -1022,12 +1022,12 @@ func isQualifiedIdent(x *ast.SelectorExpr, env *envT) bool {
 	if !isIdent {
 		return false
 	}
-	_, isPackage := env.typeInfo.Uses[ident].(*types.PkgName)
+	_, isPackage := env.frontEnd.TypesInfo.Uses[ident].(*types.PkgName)
 	return isPackage
 }
 
 func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) valueT {
-	typeAndValue := env.typeInfo.Types[ident]
+	typeAndValue := env.frontEnd.TypesInfo.Types[ident]
 	if typeAndValue.IsValue() && typeAndValue.Value != nil {
 		return env.constantValue(typeAndValue.Value, typeAndValue.Type, ident.Pos(), calls)
 	}
@@ -1106,11 +1106,11 @@ func cpsAndOrExpr(binaryExpr *ast.BinaryExpr, env *envT, calls *CallsT) []valueT
 func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 	// A call with a constant value, such as len(a) for an array 'a',
 	// does not evaluate its arguments.
-	typeAndValue := env.typeInfo.Types[callExpr]
+	typeAndValue := env.frontEnd.TypesInfo.Types[callExpr]
 	if typeAndValue.Value != nil {
 		return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, callExpr.Pos(), calls)}
 	}
-	if env.typeInfo.Types[callExpr.Fun].IsType() {
+	if env.frontEnd.TypesInfo.Types[callExpr.Fun].IsType() {
 		return cpsConversion(callExpr, env, calls)
 	}
 	length, isArrayLength := arrayLength(callExpr, env)
@@ -1127,7 +1127,7 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 		args = append([]valueT{object}, args...)
 	}
 	var resultTypes []types.Type
-	switch resultType := env.typeInfo.Types[callExpr].Type.(type) {
+	switch resultType := env.frontEnd.TypesInfo.Types[callExpr].Type.(type) {
 	case *types.Tuple:
 		for i := range resultType.Len() {
 			resultTypes = append(resultTypes, resultType.At(i).Type())
@@ -1167,8 +1167,8 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 // slice s, copies s's first N elements into a new array with
 // sliceToArray.  Other conversions are not supported.
 func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
-	target := env.typeInfo.Types[callExpr].Type
-	valueType := env.typeInfo.Types[callExpr.Args[0]].Type
+	target := env.frontEnd.TypesInfo.Types[callExpr].Type
+	valueType := env.frontEnd.TypesInfo.Types[callExpr.Args[0]].Type
 	unsupported := func() {
 		panic(fmt.Sprintf("conversion from %s to %s is not supported at %s",
 			valueType, target, source(callExpr.Pos())))
@@ -1180,7 +1180,7 @@ func cpsConversion(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 		calls.AddPrimopVarsCall("let", results, value...)
 		return []valueT{references(results)}
 	}
-	if env.typeInfo.Types[callExpr.Args[0]].IsNil() {
+	if env.frontEnd.TypesInfo.Types[callExpr.Args[0]].IsNil() {
 		return retype(cpsArguments(callExpr.Args, env, calls)[0])
 	}
 	_, isArray := target.Underlying().(*types.Array)
@@ -1236,7 +1236,7 @@ func isPanicCall(expr ast.Expr, env *envT) bool {
 	if !isIdent {
 		return false
 	}
-	builtin, isBuiltin := env.typeInfo.Uses[ident].(*types.Builtin)
+	builtin, isBuiltin := env.frontEnd.TypesInfo.Uses[ident].(*types.Builtin)
 	return isBuiltin && builtin.Name() == "panic"
 }
 
@@ -1247,11 +1247,11 @@ func arrayLength(callExpr *ast.CallExpr, env *envT) (int64, bool) {
 	if !isIdent {
 		return 0, false
 	}
-	builtin, isBuiltin := env.typeInfo.Uses[ident].(*types.Builtin)
+	builtin, isBuiltin := env.frontEnd.TypesInfo.Uses[ident].(*types.Builtin)
 	if !isBuiltin || (builtin.Name() != "len" && builtin.Name() != "cap") {
 		return 0, false
 	}
-	typ := env.typeInfo.Types[callExpr.Args[0]].Type
+	typ := env.frontEnd.TypesInfo.Types[callExpr.Args[0]].Type
 	elem, isPointer := arrayPointerElem(typ)
 	if isPointer {
 		typ = elem
@@ -1295,7 +1295,7 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, valueT) {
 	case *ast.Ident:
 		return cpsIdent(x, true, env, calls).single(), nil
 	case *ast.SelectorExpr:
-		selection := env.typeInfo.Selections[x]
+		selection := env.frontEnd.TypesInfo.Selections[x]
 		if selection != nil {
 			switch selection.Kind() {
 			case types.FieldVal:
@@ -1323,7 +1323,7 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, valueT) {
 // embedded in it.  The method is a procedure whose first argument is
 // the receiver, which is returned along with the procedure.
 func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, valueT) {
-	if IsErrorType(env.typeInfo.Types[x.X].Type) {
+	if IsErrorType(env.frontEnd.TypesInfo.Types[x.X].Type) {
 		return cpsErrorMethodCall(x, selection, env, calls)
 	}
 	method := selection.Obj().(*types.Func)
@@ -1332,7 +1332,7 @@ func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, c
 		panic(fmt.Sprintf("no binding for method %s", x.Sel.Name))
 	}
 	receiver := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
-	typ := env.typeInfo.Types[x.X].Type
+	typ := env.frontEnd.TypesInfo.Types[x.X].Type
 	receiver = methodReceiver(env, receiver, typ, selection, x.Sel.Pos(), calls)
 	env.notePackageRef(vart)
 	return MakeReferenceNode(vart), receiver
@@ -1432,14 +1432,7 @@ func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, isCalled boo
 		forwarder = MakeVariable(name, selection.Type())
 		forwarder.Flags["package"] = true
 		env.madeProcs[name] = forwarder
-		proc := makeForwarder(env, name, selection.Type().(*types.Signature), x.Sel.Pos(),
-			func(params []valueT, calls *CallsT) (NodeT, []valueT) {
-				receiver := params[0]
-				if !isMethodReceiver {
-					receiver = methodReceiver(env, receiver, selection.Recv(), selection, x.Sel.Pos(), calls)
-				}
-				return MakeReferenceNode(vart), append([]valueT{receiver}, params[1:]...)
-			})
+		proc := makeForwarder(env, name, vart, isMethodReceiver, selection, x.Sel.Pos())
 		Push(&env.newMadeProcs, madeProcT{forwarder, proc})
 	}
 	return MakeReferenceNode(forwarder)
@@ -1459,10 +1452,12 @@ type madeProcT struct {
 func makeForwarder(
 	env *envT,
 	name string,
-	sig *types.Signature,
+	vart *VariableT,
+	isMethodReceiver bool,
+	selection *types.Selection,
 	pos token.Pos,
-	call func(params []valueT, calls *CallsT) (NodeT, []valueT),
 ) *CallNodeT {
+	sig := selection.Type().(*types.Signature)
 	contVar := MakeVariable("c", env.partsTuple(sig.Results()))
 	vars := []*VariableT{contVar}
 	params := make([]valueT, sig.Params().Len())
@@ -1473,7 +1468,12 @@ func makeForwarder(
 	}
 	lambda := MakeLambda(name, ProcLambda, vars)
 	calls := MakeCalls()
-	fun, args := call(params, calls)
+	calls.AddFirst(lambda)
+	receiver := params[0]
+	if !isMethodReceiver {
+		receiver = methodReceiver(env, receiver, selection.Recv(), selection, pos, calls)
+	}
+	args := append([]valueT{receiver}, params[1:]...)
 	results := []any{contVar}
 	resultVars := []*VariableT{}
 	for i := range sig.Results().Len() {
@@ -1481,10 +1481,12 @@ func makeForwarder(
 		resultVars = append(resultVars, vars...)
 		results = append(results, anyNodes(references(vars))...)
 	}
-	calls.AddCall(LookupPrimop("procCall"), resultVars, append([]NodeT{fun}, flatten(args)...))
+	calls.AddCall(
+		LookupPrimop("procCall"),
+		resultVars,
+		append([]NodeT{MakeReferenceNode(vart)}, flatten(args)...))
 	calls.SetLastSource(pos)
 	calls.BuildFinalCall("return", 0, results...)
-	calls.AddFirst(lambda)
 	return lambda
 }
 
@@ -1498,7 +1500,7 @@ func makeExprCall(primop string,
 	calls *CallsT,
 	inputs ...NodeT,
 ) []valueT {
-	return makeExprTypeCall(primop, source, env.typeInfo.Types[expr].Type, env, calls, inputs...)
+	return makeExprTypeCall(primop, source, env.frontEnd.TypesInfo.Types[expr].Type, env, calls, inputs...)
 }
 
 // The inputs are the parts of the primop's argument values, and the
