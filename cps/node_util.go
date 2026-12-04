@@ -173,10 +173,6 @@ func (calls *CallsT) SetLastSource(source token.Pos) {
 
 // Various utilities calls for making nodes.
 
-type CompilatorT interface {
-	ToCps(args []NodeT, resultVars []*VariableT, calls *CallsT)
-}
-
 func (calls *CallsT) AddCall(primop PrimopT, outputs []*VariableT, inputs []NodeT) {
 	oldLast := calls.Last
 	switch primop := primop.(type) {

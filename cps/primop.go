@@ -14,20 +14,54 @@ import (
 
 type PrimopT interface {
 	Name() string
-	SideEffects() bool
-	// The simplify method optimizes the call based on its arguments,
-	// constant folding, for example, or how its output is or is not
-	// used.  The method must obey the following constraints:
-	//   - It must not examine or change anything higher in the code,
-	//     for example at the sources of its inputs.
-	//   - MarkChanged must be called on any call that is modified,
-	//     either this call itself or any calls below it.
-	//   - If it makes no changes it must call SimplifyNext(call).
-	// Primops that do not have any specific optimizations should have
-	// a simplifier that just calls DefaultSimplify(call).
-	Simplify(call *CallNodeT)
 	// The return values are the inputs' and outputs' register usages.
 	RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT)
+}
+
+// The simplify method optimizes the call based on its arguments,
+// constant folding, for example, or how its output is or is not
+// used.  The method must obey the following constraints:
+//   - It must not examine or change anything higher in the code,
+//     for example at the sources of its inputs.
+//   - MarkChanged must be called on any call that is modified,
+//     either this call itself or any calls below it.
+//   - If it makes no changes it must call SimplifyNext(call).
+// Primops that do not have any specific optimizations should have
+// a simplifier that just calls DefaultSimplify(call).
+
+type SimplifierT interface {
+	Simplify(call *CallNodeT)
+}
+
+// Primops that cause any state change must implement this and
+// return true.
+type SideAffectorT interface {
+	SideEffects() bool
+}
+
+func (node *CallNodeT) HasSideEffects() bool {
+	primop, okay := node.Primop.(SideAffectorT)
+	if okay {
+		return primop.SideEffects()
+	} else {
+		return false
+	}
+}
+
+// ToCps is implemented by 'macro' primops that handle their own
+// expansion into CPS nodes.  The primop that constructs the call
+// does need to be included in the construction.
+//   args
+//      The inputs to the call.  Any of these that are not included in
+//      the constructed CPS must be passed to Erase.
+//   resultVars
+//      The outputs for the call.  These must become outputs to some call.
+//   calls
+//      Calls must be constructed using this.  The available
+//      methods are defined in node_util.go.
+
+type CompilatorT interface {
+	ToCps(args []NodeT, resultVars []*VariableT, calls *CallsT)
 }
 
 var PrimopTable = map[string]PrimopT{}

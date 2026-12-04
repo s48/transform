@@ -149,7 +149,7 @@ func (state *cseStateT) addCall(call *CallNodeT) int {
 	if 5 < len(call.Inputs) {
 		return -1
 	}
-	if call.Primop.SideEffects() {
+	if call.HasSideEffects() {
 		return -1
 	}
 	if Any(IsCallNode, call.Inputs) {

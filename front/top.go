@@ -132,7 +132,7 @@ func (frontEnd *FrontEndT) LoadPackage(sourceDir string) {
 
 func getPackagePath(directory string) string {
 	mode := packages.NeedName
-	fmt.Printf("load package %s\n", directory)
+	// fmt.Printf("load package %s\n", directory)
 	// "." is the package in 'directory'.  The directory itself would be
 	// taken as an import path, which works only when it happens to be
 	// one, as for a module named for its directory.
@@ -149,7 +149,7 @@ func getPackagePath(directory string) string {
 
 func (frontEnd *FrontEndT) addPackage(pkgPath string, buildPkg *build.Package) {
 	pkg := &PackageT{PackagePath: pkgPath, BuildPackage: buildPkg}
-	fmt.Printf("Adding package %s from %s\n", buildPkg.Name, buildPkg.Dir)
+	// fmt.Printf("Adding package %s from %s\n", buildPkg.Name, buildPkg.Dir)
 	frontEnd.packageMap[buildPkg.Name+"#"+buildPkg.Dir] = pkg
 	if slices.Contains(frontEnd.builtinPackages, pkgPath) {
 		frontEnd.BuiltinPackages = append(frontEnd.BuiltinPackages, pkg)
@@ -248,7 +248,7 @@ func (frontEnd *FrontEndT) readFiles(pkgs []*PackageT) {
 					panic(fmt.Sprintf("Error reading file '%s': %v", file, err))
 				}
 			}
-			fmt.Printf("Read file '%s'.\n", file)
+			// fmt.Printf("Read file '%s'.\n", file)
 			astFile := frontEnd.ParseFile(file, contents)
 			pkg.AstFiles = append(pkg.AstFiles, astFile)
 		}
@@ -430,7 +430,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			return
 		}
 		converted.Add(vart)
-		fmt.Printf("converting %s\n", vart)
+		// fmt.Printf("converting %s\n", vart)
 		funcType := frontEnd.TypesInfo.Defs[funcDecl.Name].Type()
 		name := funcDecl.Name.Name
 		if funcDecl.Recv != nil {

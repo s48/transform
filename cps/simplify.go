@@ -13,7 +13,13 @@ import (
 )
 
 func simplifyCall(call *CallNodeT) {
-	call.Primop.Simplify(call)
+	primop, okay := call.Primop.(SimplifierT)
+	if okay {
+		primop.Simplify(call)
+	} else {
+		simplifyInputs(call)
+		SimplifyNext(call)
+	}
 }
 
 // The simplifier for primops that have nothing specific to look for.
@@ -51,7 +57,7 @@ func SimplifyNext(call *CallNodeT) {
 			simplifyCall(next)
 
 			next = call.Next[i]
-			if next.IsSimplified() && !next.Primop.SideEffects() && len(next.Next) == 1 &&
+			if next.IsSimplified() && !next.HasSideEffects() && len(next.Next) == 1 &&
 				Every(func(vart *VariableT) bool { return len(vart.Refs) == 0 },
 					next.Outputs) {
 				RemoveCall(next)

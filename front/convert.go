@@ -95,6 +95,17 @@ func references(vars []*VariableT) valueT {
 	return value
 }
 
+// The value of the constant 'value', of type 'typ'.  A constant of a
+// type with several parts, such as a string, is split into its parts by
+// the constantParts primop, which the back end provides.
+func (env *envT) constantValue(value constant.Value, typ types.Type, pos token.Pos, calls *CallsT) valueT {
+	literal := MakeLiteral(value, typ)
+	if len(env.parts(typ)) == 1 {
+		return valueT{literal}
+	}
+	return makeExprTypeCall("constantParts", pos, typ, env, calls, literal)[0]
+}
+
 // New variables named 'name', one for each part of a value of type
 // 'typ', with the source position 'source', if any.
 func (env *envT) makePartVars(name string, typ types.Type, source ...token.Pos) []*VariableT {
@@ -398,11 +409,11 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			token.OR_ASSIGN, token.XOR_ASSIGN, token.SHL_ASSIGN,
 			token.SHR_ASSIGN, token.AND_NOT_ASSIGN:
 
-			rhs := cpsExpr(x.Rhs[0], env, calls)[0].single()
+			rhs := cpsExpr(x.Rhs[0], env, calls)[0]
 			lhs := cpsLhs(x.Lhs[0], false, env, calls)
-			before := lhs.read(calls).single()
+			before := lhs.read(calls)
 			primop := binaryPrimop(opAssignPrimops[x.Tok], env.typeInfo.Types[x.Lhs[0]].Type)
-			after := makeExprCall(primop, x.TokPos, x.Lhs[0], env, calls, before, rhs)[0]
+			after := makeExprCall(primop, x.TokPos, x.Lhs[0], env, calls, slices.Concat(before, rhs)...)[0]
 			lhs.write(after, calls)
 		default:
 			panic(fmt.Sprintf("assignment op not handled %s", x.Tok.String()))
@@ -468,8 +479,8 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			// panic(v) does not return, so, like a return, it ends
 			// the block.  A function may end with one instead of a
 			// return.
-			arg := cpsArguments(x.X.(*ast.CallExpr).Args, env, calls)[0].single()
-			calls.BuildFinalCall("panic", 0, arg)
+			arg := cpsArguments(x.X.(*ast.CallExpr).Args, env, calls)[0]
+			calls.BuildFinalCall("panic", 0, anyNodes(arg)...)
 			calls.SetLastSource(x.X.Pos())
 			return
 		}
@@ -662,9 +673,9 @@ func cpsSwitchStatement(x *ast.SwitchStmt, env *envT, calls *CallsT) {
 	if x.Init != nil {
 		cpsStmt(x.Init, env, calls)
 	}
-	var tagNode NodeT
+	var tag valueT
 	if x.Tag != nil {
-		tagNode = cpsExpr(x.Tag, env, calls)[0].single()
+		tag = cpsExpr(x.Tag, env, calls)[0]
 	}
 	breakVar := MakeVariable("break", nil)
 	env.breakVars.Push(breakVar)
@@ -701,9 +712,9 @@ func cpsSwitchStatement(x *ast.SwitchStmt, env *envT, calls *CallsT) {
 		append(bodyLambdas, breakLambda)...)
 	for i, rawCase := range x.Body.List {
 		caseClause := rawCase.(*ast.CaseClause)
-		cpsSwitchCaseCond(caseClause, tagNode, bodyVars[i], env, calls)
+		cpsSwitchCaseCond(caseClause, tag, bodyVars[i], env, calls)
 	}
-	Erase(tagNode) // it was never used
+	EraseAll(tag) // it was never used
 	calls.BuildFinalCall("jump", 0, defaultVar)
 	calls.SetLast(breakLambda)
 }
@@ -730,22 +741,22 @@ func cpsSwitchCaseBody(
 	return body
 }
 
+// 'tag' is the switch's tag, with its parts, or nil if it has none.
 func cpsSwitchCaseCond(
 	caseClause *ast.CaseClause,
-	tagNode NodeT,
+	tag valueT,
 	bodyVar *VariableT,
 	env *envT,
-	calls *CallsT) {
-
+	calls *CallsT,
+) {
 	for _, expr := range caseClause.List {
-		value := cpsExpr(expr, env, calls)[0].single()
-		if tagNode != nil {
-			value = MakeReferenceNode(calls.BuildCall(
-				"==",
-				"v",
-				types.Typ[types.Bool],
-				CopyNodeTree(tagNode),
-				value))
+		caseValue := cpsExpr(expr, env, calls)[0]
+		var value NodeT
+		if tag == nil {
+			value = caseValue.single()
+		} else {
+			inputs := slices.Concat(Map(CopyNodeTree, tag), caseValue)
+			value = MakeReferenceNode(calls.BuildCall("==", "v", types.Typ[types.Bool], anyNodes(inputs)...))
 		}
 		trueCall := MakeCall(LookupPrimop("jump"), nil, MakeReferenceNode(bodyVar))
 		trueCall.Next = nil
@@ -1021,7 +1032,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 			panic(fmt.Sprintf("unrecognized BasicLit type %v '%s' at %s",
 				x.Kind, x.Value, source(x.Pos())))
 		}
-		return []valueT{{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}}
+		return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, x.Pos(), calls)}
 	case *ast.CompositeLit:
 		return cpsCompositeLit(x, env, calls)
 	case *ast.UnaryExpr:
@@ -1163,7 +1174,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 		// 'const' from another package
 		typeAndValue := env.typeInfo.Types[x]
 		if typeAndValue.IsValue() && typeAndValue.Value != nil {
-			return []valueT{{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}}
+			return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, x.Pos(), calls)}
 		}
 		if isQualifiedIdent(x, env) {
 			// A variable or function of another package.
@@ -1298,7 +1309,7 @@ func isQualifiedIdent(x *ast.SelectorExpr, env *envT) bool {
 func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) valueT {
 	typeAndValue := env.typeInfo.Types[ident]
 	if typeAndValue.IsValue() && typeAndValue.Value != nil {
-		return valueT{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}
+		return env.constantValue(typeAndValue.Value, typeAndValue.Type, ident.Pos(), calls)
 	}
 	if typeAndValue.IsNil() {
 		return cpsNil(ident, env, calls)
@@ -1377,7 +1388,7 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 	// does not evaluate its arguments.
 	typeAndValue := env.typeInfo.Types[callExpr]
 	if typeAndValue.Value != nil {
-		return []valueT{{MakeLiteral(typeAndValue.Value, typeAndValue.Type)}}
+		return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, callExpr.Pos(), calls)}
 	}
 	if env.typeInfo.Types[callExpr.Fun].IsType() {
 		return cpsConversion(callExpr, env, calls)
@@ -1658,9 +1669,13 @@ func methodReceiver(
 // method with x's value at this point as its receiver.  An aggregate
 // receiver is copied, as later changes to x do not change the
 // receiver.  methodValue's simplifier turns calls to it into calls to
-// the method.
+// the method.  A receiver with several parts, such as a string or a
+// slice, is not supported.
 func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) NodeT {
 	fun, receiverValue := cpsMethodCall(x, selection, env, calls)
+	if len(receiverValue) != 1 {
+		panic(fmt.Sprintf("method values of strings and slices are not supported at %s", source(x.Pos())))
+	}
 	receiver := receiverValue.single()
 	receiver = freshAggregateCopy(receiver, receiver.(*ReferenceNodeT).Variable.Type, calls)
 	value := calls.BuildCall("methodValue", x.Sel.Name, selection.Type(), fun, receiver)
@@ -2042,11 +2057,9 @@ func (lhs *PointerLhsT) write(value valueT, calls *CallsT) {
 	calls.BuildNoOutputCall(lhs.writePrimop, append([]any{lhs.pointer}, anyNodes(value)...)...)
 }
 
-// Arrays and structs.  Slices and strings are not aggregates: a slice
-// is its parts (see FrontEndT.parts), and a string's value is a pointer
-// to a record of a pointer to its bytes and its length, which is never
-// changed once made, so strings are never copied.  Assigning to either
-// replaces its value, as for any other value that is not an aggregate.
+// Arrays and structs.  Slices and strings are not aggregates: a value
+// of either is its parts (see FrontEndT.parts), and assigning to one
+// replaces them, as for any other value that is not an aggregate.
 func isAggregateType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
 	case *types.Array, *types.Struct:

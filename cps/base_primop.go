@@ -82,9 +82,7 @@ func registerUsageSpec(call *CallNodeT,
 
 type ProcLambdaPrimopT struct{}
 
-func (primop *ProcLambdaPrimopT) Name() string             { return "procLambda" }
-func (primop *ProcLambdaPrimopT) SideEffects() bool        { return false }
-func (primop *ProcLambdaPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *ProcLambdaPrimopT) Name() string { return "procLambda" }
 func (primop *ProcLambdaPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	if call.parent == nil {
 		return nil, procOutputSpecs[:len(call.Outputs)]
@@ -96,9 +94,7 @@ func (primop *ProcLambdaPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT,
 type JumpLambdaPrimopT struct {
 }
 
-func (primop *JumpLambdaPrimopT) Name() string             { return "jumpLambda" }
-func (primop *JumpLambdaPrimopT) SideEffects() bool        { return false }
-func (primop *JumpLambdaPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *JumpLambdaPrimopT) Name() string { return "jumpLambda" }
 func (primop *JumpLambdaPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return registerUsageSpec(call, nil, JumpRegUseSpec)
 }
@@ -106,7 +102,6 @@ func (primop *JumpLambdaPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT,
 type LetPrimopT struct{}
 
 func (primop *LetPrimopT) Name() string             { return "let" }
-func (primop *LetPrimopT) SideEffects() bool        { return false }
 func (primop *LetPrimopT) Simplify(call *CallNodeT) { SimplifyLet(call) }
 func (primop *LetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return nil, nil
@@ -115,7 +110,6 @@ func (primop *LetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*Reg
 type MakeCellPrimopT struct{}
 
 func (primop *MakeCellPrimopT) Name() string             { return "makeCell" }
-func (primop *MakeCellPrimopT) SideEffects() bool        { return false }
 func (primop *MakeCellPrimopT) Simplify(call *CallNodeT) { SimplifyMakeCell(call) }
 func (primop *MakeCellPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	panic("Generating code for " + primop.Name())
@@ -123,27 +117,24 @@ func (primop *MakeCellPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, [
 
 type CellRefPrimopT struct{}
 
-func (primop *CellRefPrimopT) Name() string             { return "cellRef" }
-func (primop *CellRefPrimopT) SideEffects() bool        { return true }
-func (primop *CellRefPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *CellRefPrimopT) Name() string      { return "cellRef" }
+func (primop *CellRefPrimopT) SideEffects() bool { return true }
 func (primop *CellRefPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	panic("Generating code for " + primop.Name())
 }
 
 type CellSetPrimopT struct{}
 
-func (primop *CellSetPrimopT) Name() string             { return "cellSet" }
-func (primop *CellSetPrimopT) SideEffects() bool        { return true }
-func (primop *CellSetPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *CellSetPrimopT) Name() string      { return "cellSet" }
+func (primop *CellSetPrimopT) SideEffects() bool { return true }
 func (primop *CellSetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	panic("Generating code for " + primop.Name())
 }
 
 type PointerSetPrimopT struct{}
 
-func (primop *PointerSetPrimopT) Name() string             { return "pointerSet" }
-func (primop *PointerSetPrimopT) SideEffects() bool        { return true }
-func (primop *PointerSetPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *PointerSetPrimopT) Name() string      { return "pointerSet" }
+func (primop *PointerSetPrimopT) SideEffects() bool { return true }
 func (primop *PointerSetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return nil, nil
 }
@@ -151,7 +142,6 @@ func (primop *PointerSetPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT,
 type LetrecPrimopT struct{}
 
 func (primop *LetrecPrimopT) Name() string             { return "letrec" }
-func (primop *LetrecPrimopT) SideEffects() bool        { return false }
 func (primop *LetrecPrimopT) Simplify(call *CallNodeT) { SimplifyLetrec(call) }
 func (primop *LetrecPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return nil, nil
@@ -160,7 +150,6 @@ func (primop *LetrecPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*
 type JumpPrimopT struct{}
 
 func (primop *JumpPrimopT) Name() string             { return "jump" }
-func (primop *JumpPrimopT) SideEffects() bool        { return false }
 func (primop *JumpPrimopT) Simplify(call *CallNodeT) { SimplifyJump(call) }
 func (primop *JumpPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	// The arguments are in registers, including literals, which get
@@ -186,9 +175,7 @@ func (primop *ProcCallPrimopT) CalledProc(call *CallNodeT) *CallNodeT {
 
 type ReturnPrimopT struct{}
 
-func (primop *ReturnPrimopT) Name() string             { return "return" }
-func (primop *ReturnPrimopT) SideEffects() bool        { return false }
-func (primop *ReturnPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *ReturnPrimopT) Name() string { return "return" }
 func (primop *ReturnPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	inputs := make([]*RegUseSpecT, len(call.Inputs))
 	for i := range len(call.Inputs) - 1 {
@@ -200,9 +187,7 @@ func (primop *ReturnPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*
 // Load a register with an immediage value.
 type LoadRegPrimopT struct{}
 
-func (primop *LoadRegPrimopT) Name() string             { return "loadReg" }
-func (primop *LoadRegPrimopT) SideEffects() bool        { return false }
-func (primop *LoadRegPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *LoadRegPrimopT) Name() string { return "loadReg" }
 func (primop *LoadRegPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return nil, nil
 }
@@ -210,7 +195,6 @@ func (primop *LoadRegPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []
 type IfPrimopT struct{}
 
 func (primop *IfPrimopT) Name() string             { return "if" }
-func (primop *IfPrimopT) SideEffects() bool        { return false }
 func (primop *IfPrimopT) Simplify(call *CallNodeT) { simplifyIf(call) }
 func (primop *IfPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	panic("Generating code for " + primop.Name())
@@ -234,8 +218,7 @@ func simplifyIf(call *CallNodeT) {
 
 type IfLtPrimopT struct{}
 
-func (primop *IfLtPrimopT) Name() string      { return "if<" }
-func (primop *IfLtPrimopT) SideEffects() bool { return false }
+func (primop *IfLtPrimopT) Name() string { return "if<" }
 func (primop *IfLtPrimopT) Simplify(call *CallNodeT) {
 	simplifyCond(call, token.LSS)
 }
@@ -246,8 +229,7 @@ func (primop *IfLtPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*Re
 
 type IfEqPrimopT struct{}
 
-func (primop *IfEqPrimopT) Name() string      { return "if=" }
-func (primop *IfEqPrimopT) SideEffects() bool { return false }
+func (primop *IfEqPrimopT) Name() string { return "if=" }
 func (primop *IfEqPrimopT) Simplify(call *CallNodeT) {
 	simplifyCond(call, token.EQL)
 }
@@ -255,10 +237,12 @@ func (primop *IfEqPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*Re
 	return registerUsage(call)
 }
 
+// A comparison of values with several parts, such as strings, has an
+// input for each part, and is not folded here.
 func simplifyCond(call *CallNodeT, tok token.Token) {
 	x := call.Inputs[0]
 	y := call.Inputs[1]
-	if IsLiteralNode(x) && IsLiteralNode(y) {
+	if len(call.Inputs) == 2 && IsLiteralNode(x) && IsLiteralNode(y) {
 		nextIndex := 1
 		if constant.Compare(x.(*LiteralNodeT).Constant(),
 			tok,
@@ -323,8 +307,7 @@ type CompPrimopT struct {
 	CondNegate bool
 }
 
-func (primop *CompPrimopT) Name() string      { return primop.MyName }
-func (primop *CompPrimopT) SideEffects() bool { return false }
+func (primop *CompPrimopT) Name() string { return primop.MyName }
 func (primop *CompPrimopT) Simplify(call *CallNodeT) {
 	SimplifyBooleanOp(call, primop.CondPrimop, primop.CondNegate)
 }
@@ -334,27 +317,21 @@ func (primop *CompPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*Re
 
 type LenPrimopT struct{}
 
-func (primop *LenPrimopT) Name() string             { return "len" }
-func (primop *LenPrimopT) SideEffects() bool        { return false }
-func (primop *LenPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *LenPrimopT) Name() string { return "len" }
 func (primop *LenPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return registerUsage(call)
 }
 
 type SliceIndexPrimopT struct{}
 
-func (primop *SliceIndexPrimopT) Name() string             { return "sliceIndex" }
-func (primop *SliceIndexPrimopT) SideEffects() bool        { return false }
-func (primop *SliceIndexPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *SliceIndexPrimopT) Name() string { return "sliceIndex" }
 func (primop *SliceIndexPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return registerUsage(call)
 }
 
 type PointerRefPrimopT struct{}
 
-func (primop *PointerRefPrimopT) Name() string             { return "pointerRef" }
-func (primop *PointerRefPrimopT) SideEffects() bool        { return false }
-func (primop *PointerRefPrimopT) Simplify(call *CallNodeT) { DefaultSimplify(call) }
+func (primop *PointerRefPrimopT) Name() string { return "pointerRef" }
 func (primop *PointerRefPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return registerUsage(call)
 }
@@ -370,8 +347,7 @@ func (primop *PointerRefPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT,
 // closure with the receiver.
 type MethodValuePrimopT struct{}
 
-func (primop *MethodValuePrimopT) Name() string      { return "methodValue" }
-func (primop *MethodValuePrimopT) SideEffects() bool { return false }
+func (primop *MethodValuePrimopT) Name() string { return "methodValue" }
 
 // The rest of the tree is simplified first, so that the calls changed
 // here have been simplified, as ReplaceInput marks them as changed.

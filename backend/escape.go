@@ -32,14 +32,10 @@ import (
 //     or is used by a primop that doesn't say how it uses it (see
 //     InputKeptT).
 // A primop that makes a pointer into the value, such as a pointer to one
-// of its fields (see PointerIntoInputT), or into its data, such as a
-// string's bytes (see RefersToInputDataT), doesn't make it escape, but
-// the references to that pointer are checked in the same way.
-//
-// A pointer into the value may also be stored as the data of a new
-// object, as a new string's record points to its bytes (see
-// StoresInInputT).  The value is then added to the sources of
-// the new object, and its use count goes up, as for a parameter, below.
+// of its fields (see PointerIntoInputT), or into data that it refers
+// to, such as the elements of a slice that append adds to (see
+// RefersToInputDataT), doesn't make it escape, but the references to
+// that pointer are checked in the same way.
 //
 // A value passed to a parameter of a known procedure is added to the
 // parameter's sources, and its use count goes up.  The references to
@@ -77,16 +73,6 @@ const EscapingParamsFlag = "escapingParams"
 // that may hold an address are followed (see mayHoldAddress).
 type RefersToInputDataT interface {
 	RefersToInputData(call *cps.CallNodeT, i int) bool
-}
-
-// Implemented by primops that store an address as the data of a new
-// object, where every primop that reads it from there says so with
-// RefersToInputDataT, as a slice's data pointer is in its record.
-// StoredInInput returns the index of the input that is the new object
-// that 'call' stores its i'th input in, or -1 if it isn't stored that
-// way.
-type StoresInInputT interface {
-	StoredInInput(call *cps.CallNodeT, i int) int
 }
 
 // Implemented by the procedure-call primop.  For a call to a procedure
@@ -287,18 +273,6 @@ func (analysis *escapeAnalysisT) checkReference(ref *cps.ReferenceNodeT, link *v
 			}
 		}
 		return ""
-	}
-	storesIn, isStoresIn := primop.(StoresInInputT)
-	if isStoresIn {
-		index := storesIn.StoredInInput(call, index)
-		if 0 <= index {
-			container := analysis.newObjects[call.InputVariable(index)]
-			if container != nil {
-				container.valueSources = append(container.valueSources, link)
-				link.valueUseCount += 1
-				return ""
-			}
-		}
 	}
 	inputKept, isInputKept := primop.(cps.InputKeptT)
 	if !isInputKept {
