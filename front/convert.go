@@ -1504,72 +1504,47 @@ func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, 
 // such as '(T).m' or '(*T).m', which no declared procedure can have.
 func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, env *envT) NodeT {
 	method := selection.Obj().(*types.Func)
-	vart := methodVar(x, selection, env)
-	isMethodReceiver := len(selection.Index()) == 1 &&
-		types.Identical(selection.Recv(), method.Signature().Recv().Type())
 	recvName := types.TypeString(selection.Recv(), func(*types.Package) string { return "" })
 	name := "(" + recvName + ")." + method.Name()
-	forwarder := env.madeProcs[name]
+	forwarder := env.forwarders[name]
 	if forwarder == nil {
 		forwarder = MakeVariable(name, selection.Type())
 		forwarder.Flags["package"] = true
-		env.madeProcs[name] = forwarder
-		proc := makeForwarder(env, name, vart, isMethodReceiver, selection, x.Sel.Pos())
-		Push(&env.newMadeProcs, madeProcT{forwarder, proc})
+		forwarder.Flags[ForwarderFlag] = &ForwarderT{
+			Selection: selection,
+			Method:    methodVar(x, selection, env),
+		}
+		// Named for T's package, so that the forwarder's name is the same
+		// in every package that uses it.
+		forwarder.Flags[PackagePathFlag] = receiverPackagePath(selection.Recv())
+		forwarder.Flags[ObjectNameFlag] = name
+		env.forwarders[name] = forwarder
 	}
 	return MakeReferenceNode(forwarder)
 }
 
-// A procedure made by the front end, and its variable.
-type madeProcT struct {
-	vart *VariableT
-	proc *CallNodeT
+// Flag on the variables of the forwarders for method expressions used
+// as values.  The front end makes only the variables; the back end makes
+// the forwarders' code.  The flag's value is a *ForwarderT.
+const ForwarderFlag = "forwarder"
+
+// What a back end needs to make a forwarder: the method expression's
+// selection and the method's package variable.  The method is called
+// only by the forwarder's code, which has no CPS, so the back end must
+// keep the method if the forwarder is referred to.
+type ForwarderT struct {
+	Selection *types.Selection
+	Method    *VariableT
 }
 
-// Returns a procedure named 'name', of type 'sig', that calls a
-// procedure and returns its results.  'call' is given references to the
-// procedure's parameters, and returns the procedure to call and its
-// arguments, adding any calls it needs to 'calls'.  Aggregate parameters
-// are not copied, as the called procedure copies them.
-func makeForwarder(
-	env *envT,
-	name string,
-	vart *VariableT,
-	isMethodReceiver bool,
-	selection *types.Selection,
-	pos token.Pos,
-) *CallNodeT {
-	sig := selection.Type().(*types.Signature)
-	contVar := MakeVariable("c", env.partsTuple(sig.Results()))
-	vars := []*VariableT{contVar}
-	params := make([]valueT, sig.Params().Len())
-	for i := range params {
-		paramVars := env.makePartVars("p", sig.Params().At(i).Type())
-		vars = append(vars, paramVars...)
-		params[i] = references(paramVars)
+// The import path of the package that declares 'recv', which is a named
+// type or a pointer to one.
+func receiverPackagePath(recv types.Type) string {
+	pointer, isPointer := recv.(*types.Pointer)
+	if isPointer {
+		recv = pointer.Elem()
 	}
-	lambda := MakeLambda(name, ProcLambda, vars)
-	calls := MakeCalls()
-	calls.AddFirst(lambda)
-	receiver := params[0]
-	if !isMethodReceiver {
-		receiver, _ = methodReceiver(env, receiver, selection.Recv(), selection, false, pos, calls)
-	}
-	args := append([]valueT{receiver}, params[1:]...)
-	results := []any{contVar}
-	resultVars := []*VariableT{}
-	for i := range sig.Results().Len() {
-		vars := env.makePartVars("v", sig.Results().At(i).Type())
-		resultVars = append(resultVars, vars...)
-		results = append(results, anyNodes(references(vars))...)
-	}
-	calls.AddCall(
-		LookupPrimop("procCall"),
-		resultVars,
-		append([]NodeT{MakeReferenceNode(vart)}, flatten(args)...))
-	calls.SetLastSource(pos)
-	calls.BuildFinalCall("return", 0, results...)
-	return lambda
+	return recv.(*types.Named).Obj().Pkg().Path()
 }
 
 // Create a call to the primop and return a reference node bount to

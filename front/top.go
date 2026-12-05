@@ -13,6 +13,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -442,11 +443,13 @@ func (frontEnd *FrontEndT) ImportHeight() int {
 // ----------------------------------------------------------------
 
 // Converts the procedures in 'roots' and anything else in the
-// package that they refer to.
+// package that they refer to.  Also returns the variables of the
+// forwarders for method expressions used as values, in order of name,
+// whose code the back end makes (see ForwarderT).
 func (frontEnd *FrontEndT) ConvertFuncs(
 	roots []*VariableT,
 	debug bool,
-) ([]*VariableT, []*CallNodeT) {
+) ([]*VariableT, []*CallNodeT, []*VariableT) {
 	env := MakeEnv(frontEnd)
 	vars := []*VariableT{}
 	vals := []*CallNodeT{}
@@ -485,27 +488,19 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 	for _, root := range roots { //frontEnd.CompiledFuncs() {
 		convertFunc(root)
 	}
-	// Keep adding functions as they are referenced, and the procedures
-	// the front end makes for them.
-	for 0 < len(env.newPackageVars)+len(env.newMadeProcs) {
+	// Keep adding functions as they are referenced.
+	for 0 < len(env.newPackageVars) {
 		new := env.newPackageVars
 		env.newPackageVars = nil
 		for _, vart := range new {
 			convertFunc(vart)
 		}
-		madeProcs := env.newMadeProcs
-		env.newMadeProcs = nil
-		for _, made := range madeProcs {
-			CheckNode(made.proc)
-			if debug {
-				fmt.Printf("%s CPS ================", made.vart)
-				PpCps(made.proc)
-			}
-			Push(&vars, made.vart)
-			Push(&vals, made.proc)
-		}
 	}
-	return vars, vals
+	forwarders := []*VariableT{}
+	for _, name := range slices.Sorted(maps.Keys(env.forwarders)) {
+		Push(&forwarders, env.forwarders[name])
+	}
+	return vars, vals, forwarders
 }
 
 func SimplifyTopLevel(lambda *CallNodeT) {

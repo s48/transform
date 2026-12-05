@@ -55,10 +55,9 @@ type envT struct {
 	// Frontend state ----------------
 	// collect package variables as they are referenced
 	newPackageVars []*VariableT
-	// Procedures made by the front end, such as the forwarders for method
-	// expressions, by name, and those not yet added to the package.
-	madeProcs    map[string]*VariableT
-	newMadeProcs []madeProcT
+	// The variables of the forwarders for method expressions, by name
+	// (see ForwarderT).
+	forwarders map[string]*VariableT
 }
 
 type BindingsT map[types.Object]*VariableT
@@ -81,7 +80,7 @@ func MakeEnv(frontEnd *FrontEndT) *envT {
 	return &envT{
 		frontEnd:         frontEnd,
 		newPackageVars:   nil,
-		madeProcs:        map[string]*VariableT{},
+		forwarders:       map[string]*VariableT{},
 		nilTypes:         map[*ast.Ident]types.Type{},
 		bindings:         map[types.Object][]*VariableT{},
 		addressTaken:     util.NewSet[types.Object](),
