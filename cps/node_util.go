@@ -386,7 +386,7 @@ func CalledLambda(call *CallNodeT) *CallNodeT {
 				return lambda
 			}
 		}
-		if call.Primop.Name() != "procCall" {
+		if !call.IsCall() {
 			panic("unknown called-variable binding call " + CallString(binder))
 		}
 		return nil

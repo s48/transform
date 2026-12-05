@@ -916,7 +916,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 			return []valueT{{cpsMethodValue(x, selection, env, calls)}}
 		}
 		if selection != nil && selection.Kind() == types.MethodExpr {
-			return []valueT{{cpsMethodExpr(x, selection, false, env)}}
+			return []valueT{{cpsMethodExpr(x, selection, env)}}
 		}
 		panic(fmt.Sprintf("unhandled selector expression %s", source(x.Pos())))
 	case *ast.StarExpr:
@@ -1121,10 +1121,19 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 	}
 	// The called expression, including a method's receiver, comes first,
 	// as any calls in it are before those in the arguments.
-	fun, object := cpsCalledExpr(callExpr.Fun, env, calls)
+	fun, object, adjustment := cpsCalledExpr(callExpr.Fun, env, calls)
 	args := cpsArguments(callExpr.Args, env, calls)
-	if object != nil {
+	isMethodCall := object != nil
+	if isMethodCall {
 		args = append([]valueT{object}, args...)
+	} else {
+		x, selection := methodExprSelection(callExpr.Fun, env)
+		if selection != nil {
+			// T.m(x, ...), whose first argument is the receiver.
+			args[0], adjustment =
+				methodReceiver(env, args[0], selection.Recv(), selection, true, x.Sel.Pos(), calls)
+			isMethodCall = true
+		}
 	}
 	var resultTypes []types.Type
 	switch resultType := env.frontEnd.TypesInfo.Types[callExpr].Type.(type) {
@@ -1148,7 +1157,12 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 		primop = funRef.Variable.Flags["primop"]
 	}
 	inputs := flatten(args)
-	if primop == nil {
+	if primop != nil {
+		// nothing to do
+	} else if isMethodCall {
+		inputs = append([]NodeT{fun, MakeReceiverAdjustment(adjustment)}, inputs...)
+		primop = LookupPrimop("methodCall")
+	} else {
 		inputs = append([]NodeT{fun}, inputs...)
 		primop = LookupPrimop("procCall")
 	}
@@ -1288,24 +1302,25 @@ func derefArrayPointer(value NodeT, typ types.Type, calls *CallsT) (NodeT, types
 	return MakeReferenceNode(arrayVar), elem
 }
 
-// The called procedure, and, for a method call, the receiver.
-func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, valueT) {
+// The called procedure, and, for a method call, the receiver and how
+// the call must adjust it (see methodReceiver).
+func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, valueT, ReceiverAdjustmentT) {
 	expr = cleanExpr(expr, env) // remove any parens or type parameters
 	switch x := expr.(type) {
 	case *ast.Ident:
-		return cpsIdent(x, true, env, calls).single(), nil
+		return cpsIdent(x, true, env, calls).single(), nil, ReceiverAsIs
 	case *ast.SelectorExpr:
 		selection := env.frontEnd.TypesInfo.Selections[x]
 		if selection != nil {
 			switch selection.Kind() {
 			case types.FieldVal:
 				// calling a function stored in a field
-				return cpsExpr(expr, env, calls)[0].single(), nil
+				return cpsExpr(expr, env, calls)[0].single(), nil, ReceiverAsIs
 			case types.MethodVal:
-				return cpsMethodCall(x, selection, env, calls)
+				return cpsMethodCall(x, selection, true, env, calls)
 			case types.MethodExpr:
-				// T.m(x, ...)
-				return cpsMethodExpr(x, selection, true, env), nil
+				// T.m(x, ...), whose receiver, x, cpsCallExpr adjusts.
+				return MakeReferenceNode(methodVar(x, selection, env)), nil, ReceiverAsIs
 			}
 		}
 		// go/types records a selection for every selector expression
@@ -1314,65 +1329,120 @@ func cpsCalledExpr(expr ast.Expr, env *envT, calls *CallsT) (NodeT, valueT) {
 		if !isQualifiedIdent(x, env) {
 			panic(fmt.Sprintf("unrecognized called selector expression at %s", source(x.Pos())))
 		}
-		return cpsIdent(x.Sel, true, env, calls).single(), nil
+		return cpsIdent(x.Sel, true, env, calls).single(), nil, ReceiverAsIs
 	}
-	return cpsExpr(expr, env, calls)[0].single(), nil
+	return cpsExpr(expr, env, calls)[0].single(), nil, ReceiverAsIs
 }
 
-// x.m(...), where 'm' is a method of x's type, or of the type of a field
-// embedded in it.  The method is a procedure whose first argument is
-// the receiver, which is returned along with the procedure.
-func cpsMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, valueT) {
-	if IsErrorType(env.frontEnd.TypesInfo.Types[x.X].Type) {
-		return cpsErrorMethodCall(x, selection, env, calls)
+// If 'expr' is a method expression, T.m, it and its selection, and
+// otherwise nil.
+func methodExprSelection(expr ast.Expr, env *envT) (*ast.SelectorExpr, *types.Selection) {
+	x, isSelector := cleanExpr(expr, env).(*ast.SelectorExpr)
+	if !isSelector {
+		return nil, nil
 	}
+	selection := env.frontEnd.TypesInfo.Selections[x]
+	if selection == nil || selection.Kind() != types.MethodExpr {
+		return nil, nil
+	}
+	return x, selection
+}
+
+// The variable of the method that 'selection', from 'x', selects.
+func methodVar(x *ast.SelectorExpr, selection *types.Selection, env *envT) *VariableT {
 	method := selection.Obj().(*types.Func)
 	vart := env.lookupObj(method.Origin())
 	if vart == nil {
 		panic(fmt.Sprintf("no binding for method %s", x.Sel.Name))
 	}
+	env.notePackageRef(vart)
+	return vart
+}
+
+// x.m(...), where 'm' is a method of x's type, or of the type of a field
+// embedded in it.  The method is a procedure whose first argument is
+// the receiver, which is returned along with the procedure and, if
+// 'inCall' is true, how the call must adjust the receiver (see
+// methodReceiver).
+func cpsMethodCall(
+	x *ast.SelectorExpr,
+	selection *types.Selection,
+	inCall bool,
+	env *envT,
+	calls *CallsT,
+) (NodeT, valueT, ReceiverAdjustmentT) {
+	if IsErrorType(env.frontEnd.TypesInfo.Types[x.X].Type) {
+		fun, receiver := cpsErrorMethodCall(x, selection, env, calls)
+		return fun, receiver, ReceiverAsIs
+	}
 	receiver := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
 	typ := env.frontEnd.TypesInfo.Types[x.X].Type
-	receiver = methodReceiver(env, receiver, typ, selection, x.Sel.Pos(), calls)
-	env.notePackageRef(vart)
-	return MakeReferenceNode(vart), receiver
+	receiver, adjustment := methodReceiver(env, receiver, typ, selection, inCall, x.Sel.Pos(), calls)
+	return MakeReferenceNode(methodVar(x, selection, env)), receiver, adjustment
+}
+
+// How a methodCall changes its receiver to the method's receiver type.
+// The back end provides methodCall, which is a procedure call whose
+// inputs are the method, the adjustment, as a literal, the receiver, and
+// the other arguments.
+type ReceiverAdjustmentT int
+
+const (
+	ReceiverAsIs        ReceiverAdjustmentT = iota
+	ReceiverAddress                         // &x, for an aggregate receiver x
+	ReceiverDereference                     // *p, for a pointer receiver p
+)
+
+// The literal for a methodCall's adjustment input.
+func MakeReceiverAdjustment(adjustment ReceiverAdjustmentT) *LiteralNodeT {
+	return MakeLiteral(int64(adjustment), types.Typ[types.Int])
+}
+
+// The adjustment that 'call', a methodCall, makes to its receiver.
+func ReceiverAdjustment(call *CallNodeT) ReceiverAdjustmentT {
+	value, _ := constant.Int64Val(call.Inputs[1].(*LiteralNodeT).Constant())
+	return ReceiverAdjustmentT(value)
 }
 
 // Returns the receiver for the method that 'selection' selects from
 // 'receiver', of type 'typ'.  It is reached through the embedded fields
 // on the selection's path, and then has its address taken, or a pointer
-// followed, to match the method's receiver type.
+// followed, to match the method's receiver type.  If 'inCall' is true,
+// taking the address or following the pointer is left to the call
+// (see ReceiverAdjustmentT), and how is returned.  Otherwise, and when
+// the pointer is to something other than an aggregate, which is not just
+// a change of type, it is done here.
 func methodReceiver(
 	env *envT,
 	receiver valueT,
 	typ types.Type,
 	selection *types.Selection,
+	inCall bool,
 	pos token.Pos,
 	calls *CallsT,
-) valueT {
-	method := selection.Obj().(*types.Func)
+) (valueT, ReceiverAdjustmentT) {
 	path := selection.Index()
 	if 1 < len(path) {
 		lhs := cpsFieldPath(env, receiver.single(), typ, path[:len(path)-1], pos, calls)
 		receiver, typ = lhs.read(calls), lhs.valueType()
 	}
-	recvType := method.Signature().Recv().Type()
-	_, wantPointer := recvType.(*types.Pointer)
-	pointer, havePointer := typ.Underlying().(*types.Pointer)
-	if havePointer == wantPointer {
-		// nothing to do
-	} else if wantPointer {
-		// We (should) have an aggregate, make the implicit conversion
-		// to a pointer explict.
-		if !isAggregateType(typ) {
-			panic(fmt.Sprintf("pointer methods of non-struct types are not supported at %s",
-				source(pos)))
-		}
+	adjustment := receiverAdjustment(typ, selection, pos)
+	if inCall && adjustment == ReceiverDereference &&
+		!isAggregateType(typ.Underlying().(*types.Pointer).Elem()) {
+		inCall = false
+	}
+	if inCall {
+		return receiver, adjustment
+	}
+	switch adjustment {
+	case ReceiverAddress:
+		// Make the implicit conversion to a pointer explict.
+		recvType := selection.Obj().(*types.Func).Signature().Recv().Type()
 		pointerVar := calls.BuildCall("aggregateToPointer", "v", recvType, receiver.single())
 		calls.SetLastSource(pos)
 		receiver = valueT{MakeReferenceNode(pointerVar)}
-	} else {
-		// Don't want the pointer, so dereference it.
+	case ReceiverDereference:
+		pointer := typ.Underlying().(*types.Pointer)
 		primop := "pointerRef"
 		if isAggregateType(pointer.Elem()) {
 			primop = "pointerToAggregate"
@@ -1382,7 +1452,26 @@ func methodReceiver(
 		receiver = references(valueVars)
 		calls.SetLastSource(pos)
 	}
-	return receiver
+	return receiver, ReceiverAsIs
+}
+
+// How a receiver of type 'typ' is changed to the receiver type of the
+// method that 'selection' selects.
+func receiverAdjustment(typ types.Type, selection *types.Selection, pos token.Pos) ReceiverAdjustmentT {
+	recvType := selection.Obj().(*types.Func).Signature().Recv().Type()
+	_, wantPointer := recvType.(*types.Pointer)
+	_, havePointer := typ.Underlying().(*types.Pointer)
+	if havePointer == wantPointer {
+		return ReceiverAsIs
+	} else if wantPointer {
+		// We (should) have an aggregate.
+		if !isAggregateType(typ) {
+			panic(fmt.Sprintf("pointer methods of non-struct types are not supported at %s",
+				source(pos)))
+		}
+		return ReceiverAddress
+	}
+	return ReceiverDereference
 }
 
 // x.m, not called, is methodValue(m, x), a procedure that calls the
@@ -1392,7 +1481,7 @@ func methodReceiver(
 // the method.  A receiver with several parts, such as a string or a
 // slice, is not supported.
 func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) NodeT {
-	fun, receiverValue := cpsMethodCall(x, selection, env, calls)
+	fun, receiverValue, _ := cpsMethodCall(x, selection, false, env, calls)
 	if len(receiverValue) != 1 {
 		panic(fmt.Sprintf("method values of strings and slices are not supported at %s", source(x.Pos())))
 	}
@@ -1403,28 +1492,21 @@ func cpsMethodValue(x *ast.SelectorExpr, selection *types.Selection, env *envT, 
 	return MakeReferenceNode(value)
 }
 
-// T.m is a procedure whose first parameter is the receiver.  When it is
-// called, and the receiver types are the same, it is the method itself.
-// Otherwise it is a package procedure, made the first time it is needed,
-// that gets the method's receiver from its first parameter and calls
-// the method.  This adjusts the receiver when the method is promoted
+// T.m, not called, is a procedure whose first parameter is the
+// receiver.  It is a package procedure, made the first time it is
+// needed, that gets the method's receiver from its first parameter and
+// calls the method.  (A call T.m(x, ...) calls the method directly; see
+// cpsCallExpr.)  This adjusts the receiver when the method is promoted
 // from an embedded field, or T is a pointer type and the method's
 // receiver is not.  A method itself is never a value, as it takes its
 // receiver where a procedure value's closure goes (see
 // cps/base_primop.go).  The procedure's name is like the expression,
 // such as '(T).m' or '(*T).m', which no declared procedure can have.
-func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, isCalled bool, env *envT) NodeT {
+func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, env *envT) NodeT {
 	method := selection.Obj().(*types.Func)
-	vart := env.lookupObj(method.Origin())
-	if vart == nil {
-		panic(fmt.Sprintf("no binding for method %s", x.Sel.Name))
-	}
-	env.notePackageRef(vart)
+	vart := methodVar(x, selection, env)
 	isMethodReceiver := len(selection.Index()) == 1 &&
 		types.Identical(selection.Recv(), method.Signature().Recv().Type())
-	if isCalled && isMethodReceiver {
-		return MakeReferenceNode(vart)
-	}
 	recvName := types.TypeString(selection.Recv(), func(*types.Package) string { return "" })
 	name := "(" + recvName + ")." + method.Name()
 	forwarder := env.madeProcs[name]
@@ -1471,7 +1553,7 @@ func makeForwarder(
 	calls.AddFirst(lambda)
 	receiver := params[0]
 	if !isMethodReceiver {
-		receiver = methodReceiver(env, receiver, selection.Recv(), selection, pos, calls)
+		receiver, _ = methodReceiver(env, receiver, selection.Recv(), selection, false, pos, calls)
 	}
 	args := append([]valueT{receiver}, params[1:]...)
 	results := []any{contVar}

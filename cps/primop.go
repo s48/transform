@@ -74,9 +74,47 @@ func LookupPrimop(name string) PrimopT {
 	return primop
 }
 
-// Primops that call a procedure implement this.
-type CallsProcPrimopT interface {
-	CalledProc(*CallNodeT) *CallNodeT // Proc being called.
+// Primops that call a procedure, such as procCall, implement this.  The
+// procedure is input CalledArg(), and the arguments start at input
+// ArgumentStart(); any inputs between are compile-time only.  The
+// continuation is output 0 of the called procedure, so argument
+// ArgumentStart()+i is its output i+1.  InlineProcedureCall makes any
+// changes the call needs and then calls TurnCallIntoLet.
+type CallPrimopT interface {
+	CalledArg(call *CallNodeT) int
+	ArgumentStart() int
+	InlineProcedureCall(call *CallNodeT, proc *CallNodeT)
+}
+
+// Whether 'node' calls a procedure (see CallPrimopT).
+func (node *CallNodeT) IsCall() bool {
+	_, okay := node.Primop.(CallPrimopT)
+	return okay
+}
+
+// The primop of 'node', which calls a procedure.
+func callPrimop(node *CallNodeT) CallPrimopT {
+	primop, okay := node.Primop.(CallPrimopT)
+	if !okay {
+		panic("not a procedure call: " + CallString(node))
+	}
+	return primop
+}
+
+// The index of the input of 'node', which calls a procedure, that is the
+// called procedure.
+func (node *CallNodeT) CalledArg() int {
+	return callPrimop(node).CalledArg(node)
+}
+
+// The index of the first argument of 'node', which calls a procedure.
+func (node *CallNodeT) ArgumentStart() int {
+	return callPrimop(node).ArgumentStart()
+}
+
+// Inlines 'proc' as the procedure called by 'call'.
+func InlineProcedureCall(call *CallNodeT, proc *CallNodeT) {
+	callPrimop(call).InlineProcedureCall(call, proc)
 }
 
 //----------------------------------------------------------------

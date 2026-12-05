@@ -214,7 +214,7 @@ func addFramePop(call *CallNodeT, frameVar *VariableT) {
 	MarkChanged(parent)
 }
 
-// 'procCall' gets the frame variable right after the procedure, to
+// A procedure call gets the frame variable as its first argument, to
 // line up with the procedure's frame argument.  For everything else
 // it is put at the end.
 
@@ -223,11 +223,11 @@ func addFrameInput(call *CallNodeT, frameVar *VariableT) {
 	insertCall(call, "cellRef", temp, frameVar)
 	inputs := call.Inputs
 	index := len(inputs)
-	if call.Primop.Name() == "procCall" {
-		index = 1
-		call.Inputs = slices.Concat(inputs[:1], []NodeT{nil}, inputs[1:])
-		for i, input := range call.Inputs[2:] {
-			input.SetIndex(i + 2)
+	if call.IsCall() {
+		index = call.ArgumentStart()
+		call.Inputs = slices.Concat(inputs[:index], []NodeT{nil}, inputs[index:])
+		for i, input := range call.Inputs[index+1:] {
+			input.SetIndex(index + 1 + i)
 		}
 	} else {
 		call.Inputs = append(inputs, nil)

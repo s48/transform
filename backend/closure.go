@@ -130,9 +130,10 @@ func bindProcValues(procs []*cps.CallNodeT, closureTypes ClosureTypesT) {
 	}
 }
 
-// Whether 'ref' is a reference to the procedure called by a procCall.
+// Whether 'ref' is a reference to the procedure called by a procedure
+// call.
 func isCallRef(ref *cps.ReferenceNodeT) bool {
-	return ref.Parent().Primop.Name() == "procCall" && ref.Index() == 0
+	return ref.Parent().IsCall() && ref.Index() == ref.Parent().CalledArg()
 }
 
 // Whether 'ref' is a reference to a procedure that uses the procedure as
@@ -323,7 +324,7 @@ func ConvertPackageProc(proc *cps.CallNodeT, procVar *cps.VariableT, closureType
 	findPackageProcRefs(proc, &refs)
 	for _, ref := range refs {
 		if isCallRef(ref) {
-			cps.InsertInput(ref.Parent(), 1, cps.MakeLiteral(big.NewInt(0), conv.types.IntType()))
+			cps.InsertInput(ref.Parent(), ref.Parent().ArgumentStart(), cps.MakeLiteral(big.NewInt(0), conv.types.IntType()))
 		} else if isValueRef(ref) {
 			conv.makeCodeClosure(ref)
 		}
@@ -362,7 +363,7 @@ func (conv *closureConverterT) makeCodeClosures(proc *cps.CallNodeT, procVar *cp
 	addClosureParam(proc, conv.types.ProcType())
 	for _, ref := range slices.Clone(procVar.Refs) {
 		if isCallRef(ref) {
-			cps.InsertInput(ref.Parent(), 1, cps.MakeLiteral(big.NewInt(0), conv.types.IntType()))
+			cps.InsertInput(ref.Parent(), ref.Parent().ArgumentStart(), cps.MakeLiteral(big.NewInt(0), conv.types.IntType()))
 			continue
 		}
 		if !isValueRef(ref) {
@@ -444,7 +445,7 @@ func (conv *closureConverterT) makeClosure(proc *cps.CallNodeT, isValue bool) {
 	for _, ref := range procRefs {
 		newRef := cps.MakeReferenceNode(closureValue)
 		if isCallRef(ref) {
-			cps.InsertInput(ref.Parent(), 1, newRef)
+			cps.InsertInput(ref.Parent(), ref.Parent().ArgumentStart(), newRef)
 		} else {
 			cps.ReplaceInput(ref, newRef)
 		}

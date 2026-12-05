@@ -249,12 +249,13 @@ func (analysis *escapeAnalysisT) checkReference(ref *cps.ReferenceNodeT, link *v
 		return "in a nested procedure"
 	}
 	index := ref.Index()
+	if call.IsCall() {
+		return analysis.passParam(call, index, link)
+	}
 	primop := call.Primop
 	switch primop.Name() {
 	case "return":
 		return "returned"
-	case "procCall":
-		return analysis.passParam(call, index, link)
 	case "jump":
 		return "passed to a jump"
 	}
@@ -284,17 +285,20 @@ func (analysis *escapeAnalysisT) checkReference(ref *cps.ReferenceNodeT, link *v
 	return ""
 }
 
-// The value of 'link' is input 'index' of 'call', a procCall.  If it is
-// an argument to a known procedure, it is added to the sources of the
-// parameter, whose references are checked if they haven't been already.
-// If it is an argument to a procedure of a package compiled earlier, it
-// escapes only if the parameter does.
+// The value of 'link' is input 'index' of 'call', a procedure call.  If
+// it is an argument to a known procedure, it is added to the sources of
+// the parameter, whose references are checked if they haven't been
+// already.  If it is an argument to a procedure of a package compiled
+// earlier, it escapes only if the parameter does.
 // Returns why it escapes, or "".
 func (analysis *escapeAnalysisT) passParam(call *cps.CallNodeT, index int, link *valueLinkT) string {
-	if index == 0 {
+	if index == call.CalledArg() {
 		return "called"
 	}
-	callee := analysis.procs[call.InputVariable(0)]
+	// The procedure's output 0 is its continuation, so its parameters
+	// start at output 1.
+	param := index - call.ArgumentStart() + 1
+	callee := analysis.procs[call.InputVariable(call.CalledArg())]
 	if callee == nil {
 		var escaping []bool
 		primop, isEscaping := call.Primop.(EscapingParamsT)
@@ -304,17 +308,15 @@ func (analysis *escapeAnalysisT) passParam(call *cps.CallNodeT, index int, link 
 		if escaping == nil {
 			return "passed to a procedure that isn't known"
 		}
-		if len(escaping) < index || escaping[index-1] {
+		if len(escaping) < param || escaping[param-1] {
 			return "passed to a parameter that escapes"
 		}
 		return ""
 	}
-	// The procedure is input 0, and its continuation is its output 0,
-	// so the arguments and the parameters have the same indexes.
-	if len(callee.Outputs) <= index {
+	if len(callee.Outputs) <= param {
 		return "passed to a procedure"
 	}
-	paramLink := analysis.paramLink(callee.Outputs[index])
+	paramLink := analysis.paramLink(callee.Outputs[param])
 	paramLink.valueSources = append(paramLink.valueSources, link)
 	link.valueUseCount += 1
 	return ""

@@ -169,8 +169,10 @@ func (primop *ProcCallPrimopT) Simplify(call *CallNodeT) { SimplifyProcCall(call
 func (primop *ProcCallPrimopT) RegisterUsage(call *CallNodeT) ([]*RegUseSpecT, []*RegUseSpecT) {
 	return registerUsageSpec(call, JumpRegUseSpec, outputSpec)
 }
-func (primop *ProcCallPrimopT) CalledProc(call *CallNodeT) *CallNodeT {
-	return CalledLambda(call)
+func (primop *ProcCallPrimopT) CalledArg(call *CallNodeT) int { return 0 }
+func (primop *ProcCallPrimopT) ArgumentStart() int            { return 1 }
+func (primop *ProcCallPrimopT) InlineProcedureCall(call *CallNodeT, proc *CallNodeT) {
+	TurnCallIntoLet(call, proc)
 }
 
 type ReturnPrimopT struct{}
@@ -356,8 +358,8 @@ func (primop *MethodValuePrimopT) Simplify(call *CallNodeT) {
 	SimplifyNext(call)
 	for _, ref := range slices.Clone(call.Outputs[0].Refs) {
 		caller := ref.Parent()
-		if caller.Primop.Name() == "procCall" && ref.Index() == 0 {
-			InsertInput(caller, 1, CopyNodeTree(call.Inputs[1]))
+		if caller.IsCall() && ref.Index() == caller.CalledArg() {
+			InsertInput(caller, caller.ArgumentStart(), CopyNodeTree(call.Inputs[1]))
 			ReplaceInput(ref, CopyNodeTree(call.Inputs[0]))
 		}
 	}

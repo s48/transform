@@ -160,12 +160,13 @@ func SimplifyJump(call *CallNodeT) {
 }
 
 // A call to a lambda, as in 'func(...){...}(...)', inlines it.  The
-// lambda is simplified first, as InlineProcedure marks it as changed,
-// which requires that it was simplified.
+// lambda is simplified first, as InlineProcedureCall marks it as
+// changed, which requires that it was simplified.
 func SimplifyProcCall(call *CallNodeT) {
-	if IsCallNode(call.Inputs[0]) {
+	called := call.Inputs[call.CalledArg()]
+	if IsCallNode(called) {
 		simplifyInputs(call)
-		InlineProcedure(call, call.Inputs[0].(*CallNodeT))
+		InlineProcedureCall(call, called.(*CallNodeT))
 	} else {
 		DefaultSimplify(call)
 	}
@@ -396,15 +397,19 @@ func SimplifyBooleanOp(call *CallNodeT, condPrimop string, negate bool) {
 	RemoveCall(call)
 }
 
-// Inline 'proc' as the procedured called at 'call'.
+// Inlines 'proc' as the procedure called by 'call', a procCall, by
+// making 'call' a let that binds the procedure's parameters.
 //
 // Call "procCall" [procVar, input0, ...] [callOut0, ...] [callNext]
 // Proc "procLambda" [] [procOut0, ...] [procNext]
 // =>
 // Call "let" [Proc, Input0, ...] [procOut0, ...] [procNext]
 // Proc "jumpLambda" [] [callOut0, ...] [callNext]
+//
+// Other procedure-call primops make the call a procCall first (see
+// InlineProcedureCall).
 
-func InlineProcedure(call *CallNodeT, proc *CallNodeT) {
+func TurnCallIntoLet(call *CallNodeT, proc *CallNodeT) {
 	// Proc's returns become jumps now that the continuation is known.
 	for _, ref := range proc.Outputs[0].Refs {
 		ref.parent.Primop = LookupPrimop("jump")
