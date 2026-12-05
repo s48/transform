@@ -47,6 +47,8 @@ type FrontEndT struct {
 	Values map[*VariableT]ast.Expr
 	// The identifiers that declare package variables, for (init).
 	varIdents map[types.Object]*ast.Ident
+	// The number of 'init' functions bound so far in each package.
+	initCounts map[*types.Package]int
 	// The parts of a value of a type, which are the types of the CPS
 	// values that represent it, in order, such as the data pointer, the
 	// length and the capacity of a slice.  Most types have one part, the
@@ -73,6 +75,7 @@ func MakeFrontEnd(builtinPackages []string, buildTags []string, parts func(types
 		Funcs:           map[*VariableT]*ast.FuncDecl{},
 		Values:          map[*VariableT]ast.Expr{},
 		varIdents:       map[types.Object]*ast.Ident{},
+		initCounts:      map[*types.Package]int{},
 		TypesInfo: &types.Info{
 			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
@@ -353,8 +356,32 @@ func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {
 	vart.Flags["package"] = true
 	// The types.Object, from which the back end names its symbol.
 	vart.Flags["object"] = obj
+	vart.Flags[PackagePathFlag] = obj.Pkg().Path()
+	name := objectName(obj)
+	// A package can have several 'init' functions.  They are numbered
+	// in the order they are declared, as Go's linker does.
+	if name == "init" {
+		name = fmt.Sprintf("init.%d", frontEnd.initCounts[obj.Pkg()])
+		frontEnd.initCounts[obj.Pkg()] += 1
+	}
+	vart.Flags[ObjectNameFlag] = name
 	frontEnd.Bindings[obj] = vart
 	return vart
+}
+
+// The name of 'obj' within its package: its own name or, for a method,
+// 'T.name', where T is the receiver's named type.
+func objectName(obj types.Object) string {
+	function, isFunction := obj.(*types.Func)
+	if !isFunction || function.Signature().Recv() == nil {
+		return obj.Name()
+	}
+	recvType := function.Signature().Recv().Type()
+	pointer, isPointer := recvType.(*types.Pointer)
+	if isPointer {
+		recvType = pointer.Elem()
+	}
+	return recvType.(*types.Named).Obj().Name() + "." + obj.Name()
 }
 
 // The package being compiled, the one loaded first.  The procedures and
