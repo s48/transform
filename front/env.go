@@ -38,9 +38,8 @@ type envT struct {
 	continueVars    util.StackT[*VariableT]
 	breakVars       util.StackT[*VariableT]
 	fallthroughVars util.StackT[*VariableT]
-	// These are not yet in use.
-	continueBindings BindingsT
-	breakBindings    BindingsT
+	continueLabels  BindingsT
+	breakLabels     BindingsT
 
 	// This top-level form ----------------
 	// The local variables whose addresses are taken and whose types
@@ -131,14 +130,14 @@ func IsPackageProc(vart *VariableT) bool {
 
 func MakeEnv(frontEnd *FrontEndT) *envT {
 	return &envT{
-		frontEnd:         frontEnd,
-		newPackageVars:   nil,
-		forwarders:       map[string]*VariableT{},
-		nilTypes:         map[*ast.Ident]types.Type{},
-		bindings:         map[types.Object][]*VariableT{},
-		addressTaken:     util.NewSet[types.Object](),
-		continueBindings: BindingsT{},
-		breakBindings:    BindingsT{}}
+		frontEnd:       frontEnd,
+		newPackageVars: nil,
+		forwarders:     map[string]*VariableT{},
+		nilTypes:       map[*ast.Ident]types.Type{},
+		bindings:       map[types.Object][]*VariableT{},
+		addressTaken:   util.NewSet[types.Object](),
+		continueLabels: BindingsT{},
+		breakLabels:    BindingsT{}}
 }
 
 // The value of the constant 'value', of type 'typ'.  A constant of a
@@ -277,6 +276,22 @@ func (env *envT) addMakeCell(vart *VariableT) {
 	env.currentBlock.Top().AddFirst(MakeCall(LookupPrimop("makeCell"), []*VariableT{vart}))
 }
 
+func (env *envT) lookupBinding(ident *ast.Ident) []*VariableT {
+	obj := env.frontEnd.TypesInfo.ObjectOf(ident)
+	if obj == nil {
+		return nil
+	}
+	vars, found := env.bindings[obj]
+	if found {
+		return vars
+	}
+	vart := env.frontEnd.Bindings[obj]
+	if vart != nil {
+		return []*VariableT{vart}
+	}
+	return nil
+}
+
 // The variables bound to 'ident': a local's, one for each part of its
 // type, or a package-level one's, or nil if it isn't bound.
 func (env *envT) lookupVars(ident *ast.Ident) []*VariableT {
@@ -340,4 +355,38 @@ func references(vars []*VariableT) valueT {
 		value[i] = MakeReferenceNode(vart)
 	}
 	return value
+}
+
+//----------------------------------------------------------------
+// Variables bound to labels.
+
+// Add breakVar and, optionally, continueVar to the known labels.
+func (env *envT) addLabels(breakVar, continueVar *VariableT, label *ast.Ident) {
+	env.breakVars.Push(breakVar)
+	if continueVar != nil {
+		env.continueVars.Push(continueVar)
+	}
+	if label != nil {
+		obj := env.frontEnd.TypesInfo.ObjectOf(label)
+		env.breakLabels[obj] = breakVar
+		if continueVar != nil {
+			env.continueLabels[obj] = continueVar
+		}
+	}
+}
+
+func (env *envT) lookupBreak(ident *ast.Ident) *VariableT {
+	if ident == nil {
+		return env.breakVars.Top()
+	} else {
+		return env.breakLabels[env.frontEnd.TypesInfo.ObjectOf(ident)]
+	}
+}
+
+func (env *envT) lookupContinue(ident *ast.Ident) *VariableT {
+	if ident == nil {
+		return env.continueVars.Top()
+	} else {
+		return env.continueLabels[env.frontEnd.TypesInfo.ObjectOf(ident)]
+	}
 }

@@ -88,6 +88,10 @@ func makeParamVars(fields []*ast.Field, env *envT, calls *CallsT) []*VariableT {
 // Statements
 
 func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
+	cpsLabeledStmt(astNode, nil, env, calls)
+}
+
+func cpsLabeledStmt(astNode ast.Stmt, label *ast.Ident, env *envT, calls *CallsT) {
 	switch x := astNode.(type) {
 	case *ast.BlockStmt:
 		cpsBlockStmt(x, env, calls)
@@ -158,18 +162,18 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 			cpsStmt(x.Post, env, post)
 		}
 		if x.Cond == nil {
-			makeForLoop(nil, nil, body, post, x.For, env, calls)
+			makeForLoop(nil, nil, body, post, label, x.For, env, calls)
 		} else {
 			condCalls := MakeCalls()
 			cond := cpsExpr(x.Cond, env, condCalls)[0].single()
-			makeForLoop(condCalls, cond, body, post, x.For, env, calls)
+			makeForLoop(condCalls, cond, body, post, label, x.For, env, calls)
 		}
 	case *ast.RangeStmt:
-		cpsRangeLoop(x, env, calls)
+		cpsRangeLoop(x, label, env, calls)
 	case *ast.IfStmt:
 		cpsIfStatement(x, env, calls)
 	case *ast.SwitchStmt:
-		cpsSwitchStatement(x, env, calls)
+		cpsSwitchStatement(x, label, env, calls)
 	case *ast.IncDecStmt:
 		lhs := cpsLhs(x.X, false, env, calls)
 		delta := big.NewInt(1)
@@ -201,7 +205,7 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 		calls.BuildFinalCall("return", 0, anyValues...)
 		calls.SetLastSource(x.Return)
 	case *ast.LabeledStmt:
-		cpsStmt(x.Stmt, env, calls)
+		cpsLabeledStmt(x.Stmt, x.Label, env, calls)
 	case *ast.ExprStmt:
 		if isPanicCall(x.X, env) {
 			// panic(v) does not return, so, like a return, it ends
@@ -223,9 +227,9 @@ func cpsStmt(astNode ast.Stmt, env *envT, calls *CallsT) {
 				jumpVar = labelVars[0]
 			}
 		case token.BREAK:
-			jumpVar = env.breakVars.Top()
+			jumpVar = env.lookupBreak(x.Label)
 		case token.CONTINUE:
-			jumpVar = env.continueVars.Top()
+			jumpVar = env.lookupContinue(x.Label)
 		case token.FALLTHROUGH:
 			jumpVar = env.fallthroughVars.Top()
 		}
@@ -280,7 +284,7 @@ func cpsBlockStmt(blockStmt *ast.BlockStmt, env *envT, calls *CallsT) {
 		case *ast.LabeledStmt:
 			labels = append(labels, stmt.Label)
 			blocks = append(blocks, block)
-			block = []ast.Stmt{stmt.Stmt}
+			block = []ast.Stmt{stmt}
 		default:
 			block = append(block, stmtNode)
 		}
@@ -397,7 +401,7 @@ func cpsIfStatement(x *ast.IfStmt, env *envT, calls *CallsT) {
 // of the tag against the CaseClause Exprs, jumping to the proper
 // clause body when it finds a match.
 
-func cpsSwitchStatement(x *ast.SwitchStmt, env *envT, calls *CallsT) {
+func cpsSwitchStatement(x *ast.SwitchStmt, label *ast.Ident, env *envT, calls *CallsT) {
 	if x.Init != nil {
 		cpsStmt(x.Init, env, calls)
 	}
@@ -406,7 +410,7 @@ func cpsSwitchStatement(x *ast.SwitchStmt, env *envT, calls *CallsT) {
 		tag = cpsExpr(x.Tag, env, calls)[0]
 	}
 	breakVar := MakeVariable("break", nil)
-	env.breakVars.Push(breakVar)
+	env.addLabels(breakVar, nil, label)
 
 	bodyVars := make([]*VariableT, len(x.Body.List))
 	var defaultVar *VariableT
@@ -517,6 +521,7 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 	cond NodeT, // the loop ending expression
 	body func(env *envT, calls *CallsT), // adds the body to 'calls'
 	post *CallsT, // executed after the body
+	label *ast.Ident,
 	position token.Pos,
 	env *envT,
 	calls *CallsT) {
@@ -547,8 +552,7 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 	AttachNext(continueLambda, post.First)
 
 	//  top = (lambda () (if cond (block ... body ... (continue)) (break)))
-	env.breakVars.Push(breakVar)
-	env.continueVars.Push(continueVar)
+	env.addLabels(breakVar, continueVar, label)
 	bodyCalls := MakeCalls()
 	body(env, bodyCalls)
 	env.breakVars.Pop()
@@ -590,7 +594,7 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 //   iteration has its own new variables
 // We don't currently do this.
 
-func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
+func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *CallsT) {
 	// The parts of the value ranged over.
 	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0]
 	var keyLhs LhsT
@@ -671,7 +675,7 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, env *envT, calls *CallsT) {
 	keyVal = keyLhs.read(condCalls).single()
 	condVar := condCalls.BuildCall("<", "cond", types.Typ[types.Bool], keyVal, rangeLimit)
 	condCalls.SetLastSource(rangeStmt.Range)
-	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, rangeStmt.For, env, calls)
+	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, label, rangeStmt.For, env, calls)
 	if indexPrimop == "arrayIndex" {
 		// The limit is a literal, so the loop has only used copies.
 		EraseAll(rangeVal)
