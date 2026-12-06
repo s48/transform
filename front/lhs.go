@@ -45,7 +45,7 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 			isNew = true
 		}
 		if len(vars) == 1 {
-			if vars[0].HasFlag("packageVar") {
+			if IsPackageVar(vars[0]) {
 				return packageVarLhs(env, vars[0], x.NamePos, calls)
 			} else {
 				return localVarLhs(env, vars[0], x.NamePos, isNew)

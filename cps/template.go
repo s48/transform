@@ -18,11 +18,6 @@ import (
 // they reference is either bound within the procedure or is a package
 // variable, which is referred to by its package path and name.
 
-// Flags the front end puts on package variables, naming them in a way
-// that is the same in every package.
-const PackagePathFlag = "packagePath" // the import path of its package
-const ObjectNameFlag = "objectName"   // 'name' or, for methods, 'T.name'
-
 // The templates are in tree order: each call is followed by its inputs
 // and then its next calls.
 func MakeTemplate(proc *CallNodeT) []NodeTemplateT {
@@ -115,15 +110,11 @@ type packageReferenceTemplateT struct {
 
 func (maker *templateMakerT) reference(node *ReferenceNodeT) {
 	vart := node.Variable
-	if vart.HasFlag("package") {
-		packagePath, hasPath := vart.Flags[PackagePathFlag].(string)
-		name, hasName := vart.Flags[ObjectNameFlag].(string)
-		if !hasPath || !hasName {
-			panic(fmt.Sprintf("package variable %s has no package path or name", vart))
-		}
+	if vart.HasFlag(PackageFlag) {
+		packageName := vart.Flags[PackageFlag].(PackageNameT)
 		maker.add(&packageReferenceTemplateT{
-			packagePath: packagePath,
-			name:        name,
+			packagePath: packageName.PackagePath(),
+			name:        packageName.ObjectName(),
 			source:      node.source,
 		})
 		return

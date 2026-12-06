@@ -319,12 +319,6 @@ func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl) {
 	case *ast.FuncDecl:
 		frontEnd.checkErrorMethod(decl)
 		vart := frontEnd.bindPackageIdent(decl.Name)
-		if decl.Recv != nil {
-			// The back end gives methods an entry point for method
-			// values, and does not give them closures.  This is known
-			// for methods in other packages, which are not converted.
-			vart.Flags["method"] = true
-		}
 		frontEnd.Funcs[vart] = decl
 	default:
 		panic(fmt.Sprintf("unrecognized top-level declaration %v", decl))
@@ -336,7 +330,6 @@ func (frontEnd *FrontEndT) processVarDecl(decl *ast.GenDecl) {
 		spec := rawSpec.(*ast.ValueSpec)
 		for i, name := range spec.Names {
 			vart := frontEnd.bindPackageIdent(name)
-			vart.Flags["packageVar"] = true
 			frontEnd.varIdents[frontEnd.TypesInfo.ObjectOf(name)] = name
 			// Several variables can share one initializer, a call.
 			if len(spec.Values) == len(spec.Names) {
@@ -354,10 +347,6 @@ func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {
 		panic("no type object for identifier '" + ident.Name + "'")
 	}
 	vart := MakeVariable(ident.Name, obj.Type(), ident.Pos())
-	vart.Flags["package"] = true
-	// The types.Object, from which the back end names its symbol.
-	vart.Flags["object"] = obj
-	vart.Flags[PackagePathFlag] = obj.Pkg().Path()
 	name := objectName(obj)
 	// A package can have several 'init' functions.  They are numbered
 	// in the order they are declared, as Go's linker does.
@@ -365,9 +354,31 @@ func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {
 		name = fmt.Sprintf("init.%d", frontEnd.initCounts[obj.Pkg()])
 		frontEnd.initCounts[obj.Pkg()] += 1
 	}
-	vart.Flags[ObjectNameFlag] = name
+	// The back end names its symbol from the types.Object.
+	vart.Flags[PackageFlag] = &PackageBindingT{
+		Path:   obj.Pkg().Path(),
+		Name:   name,
+		Kind:   packageKind(obj),
+		Object: obj,
+	}
 	frontEnd.Bindings[obj] = vart
 	return vart
+}
+
+// What the package-level 'obj' is.  The back end gives methods an entry
+// point for method values, and does not give them closures.  This is
+// known for methods in other packages, which are not converted.
+func packageKind(obj types.Object) PackageKindT {
+	switch obj := obj.(type) {
+	case *types.Var:
+		return PackageVariable
+	case *types.Func:
+		if obj.Signature().Recv() != nil {
+			return PackageMethod
+		}
+		return PackageFunction
+	}
+	panic(fmt.Sprintf("package-level %s is not a variable or a function", obj))
 }
 
 // The name of 'obj' within its package: its own name or, for a method,

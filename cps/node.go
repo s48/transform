@@ -400,6 +400,19 @@ func (vart *VariableT) IsUnused() bool {
 	return vart == nil || len(vart.Refs) == 0
 }
 
+// The flag on package-level variables, which have no binders.  The
+// front end gives it a value that names the variable in a way that is
+// the same in every package (see PackageNameT).
+const PackageFlag = "package"
+
+// The value of a package-level variable's PackageFlag: the import path of
+// its package and its name there, which are the same in every package
+// that refers to it.
+type PackageNameT interface {
+	PackagePath() string
+	ObjectName() string
+}
+
 func (vart *VariableT) HasFlag(flag string) bool {
 	_, found := vart.Flags[flag]
 	return found
@@ -638,7 +651,7 @@ func CheckNode(topCall *CallNodeT) {
 		case *ReferenceNodeT:
 			vart := node.Variable
 			// Global variables don't have binders.
-			if vart.HasFlag("package") {
+			if vart.HasFlag(PackageFlag) {
 				break
 			}
 			if vart.Binder == nil {

@@ -38,7 +38,7 @@ func (frontEnd *FrontEndT) PackageVars() []PackageVarT {
 	result := []PackageVarT{}
 	compiled := frontEnd.CompiledPackage().TypesPackage
 	for vart, value := range frontEnd.Values {
-		if vart.Flags["object"].(types.Object).Pkg() != compiled {
+		if PackageBinding(vart).Object.Pkg() != compiled {
 			continue
 		}
 		packageVar := PackageVarT{Var: vart}

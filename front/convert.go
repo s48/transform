@@ -809,7 +809,7 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 				if len(vars) == 1 && IsCellVariable(vars[0]) {
 					return []valueT{{MakeReferenceNode(vars[0])}}
 				}
-				if len(vars) == 1 && vars[0].HasFlag("packageVar") {
+				if len(vars) == 1 && IsPackageVar(vars[0]) {
 					lhs := packageVarLhs(env, vars[0], x.OpPos, calls)
 					return []valueT{{MakeReferenceNode(lhs.pointer)}}
 				}
@@ -1046,8 +1046,10 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) valueT 
 		if primop == nil {
 			panic(fmt.Sprintf("unbound variable %s", ident.Name))
 		}
+		if !isCalled {
+			panic(fmt.Sprintf("primop referenced in non-call position %s", ident.Name))
+		}
 		vart := MakeVariable(ident.Name, typeAndValue.Type, ident.Pos())
-		vart.Flags["package"] = true
 		vart.Flags["primop"] = primop
 		vars = []*VariableT{vart}
 	}
@@ -1056,9 +1058,9 @@ func cpsIdent(ident *ast.Ident, isCalled bool, env *envT, calls *CallsT) valueT 
 	value := valueT{}
 	for _, vart := range vars {
 		env.notePackageRef(vart)
-		if vart.HasFlag("packageVar") {
+		if IsPackageVar(vart) {
 			return packageVarLhs(env, vart, ident.Pos(), calls).read(calls)
-		} else if vart.HasFlag("package") {
+		} else if vart.HasFlag(PackageFlag) {
 			// A 'func' is referred to directly, whether or not it is being
 			// called.
 			value = append(value, MakeReferenceNode(vart))
@@ -1509,15 +1511,17 @@ func cpsMethodExpr(x *ast.SelectorExpr, selection *types.Selection, env *envT) N
 	forwarder := env.forwarders[name]
 	if forwarder == nil {
 		forwarder = MakeVariable(name, selection.Type())
-		forwarder.Flags["package"] = true
+		// Named for T's package, so that the forwarder's name is the same
+		// in every package that uses it.
+		forwarder.Flags[PackageFlag] = &PackageBindingT{
+			Path: receiverPackagePath(selection.Recv()),
+			Name: name,
+			Kind: PackageFunction,
+		}
 		forwarder.Flags[ForwarderFlag] = &ForwarderT{
 			Selection: selection,
 			Method:    methodVar(x, selection, env),
 		}
-		// Named for T's package, so that the forwarder's name is the same
-		// in every package that uses it.
-		forwarder.Flags[PackagePathFlag] = receiverPackagePath(selection.Recv())
-		forwarder.Flags[ObjectNameFlag] = name
 		env.forwarders[name] = forwarder
 	}
 	return MakeReferenceNode(forwarder)

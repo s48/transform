@@ -62,6 +62,59 @@ type envT struct {
 
 type BindingsT map[types.Object]*VariableT
 
+// A package-level variable's package and name, which are the same in
+// every package that refers to it, what it is bound to, and its
+// types.Object, if it is declared in the source.  It is the value of the
+// variable's PackageFlag.
+type PackageBindingT struct {
+	Path   string       // the import path of its package
+	Name   string       // 'name' or, for methods, 'T.name'
+	Kind   PackageKindT // what it is bound to
+	Object types.Object // nil if it is not declared in the source
+}
+
+func (binding *PackageBindingT) PackagePath() string { return binding.Path }
+func (binding *PackageBindingT) ObjectName() string  { return binding.Name }
+
+// What a package-level variable is bound to: a Go variable, a function,
+// or a method.  A method takes its receiver where a function takes its
+// closure.
+type PackageKindT int
+
+const (
+	PackageFunction PackageKindT = iota
+	PackageMethod
+	PackageVariable
+)
+
+// The package binding of 'vart', or nil if it is not a package-level
+// variable.
+func PackageBinding(vart *VariableT) *PackageBindingT {
+	binding, _ := vart.Flags[PackageFlag].(*PackageBindingT)
+	return binding
+}
+
+// Whether 'vart' is a package-level variable bound to a 'kind'.
+func IsPackageKind(vart *VariableT, kind PackageKindT) bool {
+	binding := PackageBinding(vart)
+	return binding != nil && binding.Kind == kind
+}
+
+// Whether 'vart' is bound to a package-level Go variable.
+func IsPackageVar(vart *VariableT) bool {
+	return IsPackageKind(vart, PackageVariable)
+}
+
+// Whether 'vart' is bound to a method.
+func IsMethod(vart *VariableT) bool {
+	return IsPackageKind(vart, PackageMethod)
+}
+
+// Whether 'vart' is bound to a package-level function or method.
+func IsPackageProc(vart *VariableT) bool {
+	return IsPackageKind(vart, PackageFunction) || IsPackageKind(vart, PackageMethod)
+}
+
 // 'break' with a label means to jump to the statement after the labeled for/switch/select
 //    label foo:
 //    statement {
@@ -245,7 +298,7 @@ func (env *envT) lookupVars(ident *ast.Ident) []*VariableT {
 // Called before making a reference to 'vart'.  The first reference to a
 // package variable may be to a function that needs to be converted.
 func (env *envT) notePackageRef(vart *VariableT) {
-	if vart.HasFlag("package") && len(vart.Refs) == 0 && vart.Flags["primop"] == nil {
+	if vart.HasFlag(PackageFlag) && len(vart.Refs) == 0 {
 		Push(&env.newPackageVars, vart)
 	}
 }

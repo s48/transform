@@ -39,7 +39,6 @@ func cpsErrorMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *en
 		panic(fmt.Sprintf("the error method %s is not supported at %s", x.Sel.Name, source(x.Pos())))
 	}
 	vart := MakeVariable(x.Sel.Name, selection.Type(), x.Sel.Pos())
-	vart.Flags["package"] = true
 	vart.Flags["primop"] = primop
 	receiver := cpsArguments([]ast.Expr{x.X}, env, calls)[0]
 	return MakeReferenceNode(vart), receiver
