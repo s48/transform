@@ -161,13 +161,14 @@ func cpsLabeledStmt(astNode ast.Stmt, label *ast.Ident, env *envT, calls *CallsT
 		if x.Post != nil {
 			cpsStmt(x.Post, env, post)
 		}
-		if x.Cond == nil {
-			makeForLoop(nil, nil, body, post, label, x.For, env, calls)
-		} else {
-			condCalls := MakeCalls()
-			cond := cpsExpr(x.Cond, env, condCalls)[0].single()
-			makeForLoop(condCalls, cond, body, post, label, x.For, env, calls)
+		condCalls := MakeCalls()
+		copyBack, restore := iterationVars(x.Init, env, condCalls)
+		var cond NodeT
+		if x.Cond != nil {
+			cond = cpsExpr(x.Cond, env, condCalls)[0].single()
 		}
+		makeForLoop(condCalls, cond, body, post, copyBack, label, x.For, env, calls)
+		restore()
 	case *ast.RangeStmt:
 		cpsRangeLoop(x, label, env, calls)
 	case *ast.IfStmt:
@@ -516,11 +517,86 @@ func cpsSwitchCaseCond(
 //   post statement and initialized to the value of the previous
 //   iteration's variable at that moment.
 // This is detectable if a function closes over an interation variable.
+//
+// Each variable that the init statement declares has a cell, made where
+// the loop is, which init and post use, and another made at the start
+// of each iteration, which cond and the body use (see iterationVars).
+// Each iteration's cell starts with the value of the loop's, and its
+// value is copied back to the loop's at the end of the iteration, before
+// post.  This differs from the spec only if post closes over a loop
+// variable or takes its address, as it then gets the loop's variable,
+// not the next iteration's.  Variables that are not closed over become
+// SSA values, copies and all (see SimplifyCells).  An array or struct,
+// which is not in a cell, is copied in the same way, from the loop's
+// aggregate to a new one made at the start of each iteration, and back.
+// Those copies are always done.
 
-func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
-	cond NodeT, // the loop ending expression
+// Gives each part of each variable declared by 'init', if it is a short
+// variable declaration, a new cell, or, for an aggregate, a new
+// aggregate, that is made in 'condCalls', at the start of each
+// iteration, and that starts with the value of the current one, and
+// binds the variable to the new parts.  Returns the calls that copy the
+// new parts' values back to the old ones, nil if there are none, and a
+// function that restores the bindings.
+func iterationVars(init ast.Stmt, env *envT, condCalls *CallsT) (*CallsT, func()) {
+	assign, isAssign := init.(*ast.AssignStmt)
+	if !isAssign || assign.Tok != token.DEFINE {
+		return nil, func() {}
+	}
+	// After the loop we rebind these objects to these variables.
+	restoreObjs := []types.Object{}
+	restoreVars := [][]*VariableT{}
+
+	copyBack := MakeCalls()
+	for _, lhs := range assign.Lhs {
+		obj := env.frontEnd.TypesInfo.Defs[lhs.(*ast.Ident)]
+		if obj == nil {
+			continue
+		}
+		loopVars := env.bindings[obj]
+		iterationVars := slices.Clone(loopVars)
+		for i, loopVar := range loopVars {
+			iterationVar := MakeVariable(loopVar.Name, loopVar.Type, loopVar.Source)
+			iterationVars[i] = iterationVar
+			if IsCellVariable(loopVar) {
+				condCalls.AppendCall(MakeCall(LookupPrimop("makeCell"), []*VariableT{iterationVar}))
+				copyCell(loopVar, iterationVar, env, condCalls)
+				copyCell(iterationVar, loopVar, env, copyBack)
+			} else {
+				// An aggregate, whose value is the address of its data.
+				condCalls.BuildVarCall("new", iterationVar)
+				condCalls.BuildNoOutputCall("copyAggregate", iterationVar, loopVar)
+				copyBack.BuildNoOutputCall("copyAggregate", loopVar, iterationVar)
+			}
+		}
+		env.bindings[obj] = iterationVars
+		Push(&restoreObjs, obj)
+		Push(&restoreVars, loopVars)
+	}
+	if copyBack.First == nil {
+		copyBack = nil
+	}
+	restore := func() {
+		for i, obj := range restoreObjs {
+			env.bindings[obj] = restoreVars[i]
+		}
+	}
+	return copyBack, restore
+}
+
+// Copies the contents of the cell 'from' into the cell 'to'.
+func copyCell(from *VariableT, to *VariableT, env *envT, calls *CallsT) {
+	contents := env.makePartVars(from.Name, CellContentsType(from))
+	calls.AddPrimopVarsCall("cellRef", contents, MakeReferenceNode(from))
+	calls.BuildNoOutputCall("cellSet", append([]any{to}, anyNodes(references(contents))...)...)
+}
+
+func makeForLoop(
+	condCalls *CallsT, // any calls for evaluating 'cond', or nil
+	cond NodeT, // the loop ending expression, or nil if there is none
 	body func(env *envT, calls *CallsT), // adds the body to 'calls'
 	post *CallsT, // executed after the body
+	copyBack *CallsT, // executed at the end of each iteration, before post, or nil
 	label *ast.Ident,
 	position token.Pos,
 	env *envT,
@@ -551,8 +627,25 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 	calls.SetLastSource(position)
 	AttachNext(continueLambda, post.First)
 
-	//  top = (lambda () (if cond (block ... body ... (continue)) (break)))
-	env.addLabels(breakVar, continueVar, label)
+	// The body continues by jumping to 'next', which, if there are calls
+	// to copy back, is bound in 'top' and does them before jumping to
+	// 'continue'.
+	//  next = (lambda () ... copyBack ... (continue))
+	if condCalls == nil {
+		condCalls = MakeCalls()
+	}
+	nextVar := continueVar
+	if copyBack != nil {
+		nextVar = MakeVariable("next", nil)
+		nextLambda := MakeLambda("next", JumpLambda, nil)
+		copyBack.BuildFinalCall("jump", 0, continueVar)
+		copyBack.SetLastSource(position)
+		AttachNext(nextLambda, copyBack.First)
+		condCalls.BuildVarCall("let", nextVar, nextLambda)
+	}
+
+	//  top = (lambda () (if cond (block ... body ... (next)) (break)))
+	env.addLabels(breakVar, nextVar, label)
 	bodyCalls := MakeCalls()
 	body(env, bodyCalls)
 	env.breakVars.Pop()
@@ -560,17 +653,17 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 	// The body may already end with a jump of its own, as it does if
 	// its last statement is a break, continue, return or panic.
 	if !bodyCalls.HasFinal() {
-		bodyCalls.BuildFinalCall("jump", 0, continueVar)
+		bodyCalls.BuildFinalCall("jump", 0, nextVar)
 		calls.SetLastSource(position)
 	}
 	if cond == nil {
-		AttachNext(topLambda, bodyCalls.First)
+		condCalls.AppendCalls(bodyCalls)
 	} else {
 		breakCalls := MakeCalls()
 		breakCalls.BuildFinalCall("jump", 0, breakVar)
 		makeIf(cond, bodyCalls, breakCalls, nil, position, condCalls)
-		AttachNext(topLambda, condCalls.First)
 	}
+	AttachNext(topLambda, condCalls.First)
 }
 
 // RangeStmt has:
@@ -585,34 +678,35 @@ func makeForLoop(condCalls *CallsT, // any calls for evaluating 'cond'
 // set to the iteration value, which is an integer except for tables, and
 // the corresponding element of X.
 //
-// This doesn't handle Value yet, only Key.
+// The loop counts with a hidden counter, and the key and value are
+// bound, for :=, or assigned, for =, at the start of each iteration.
+// Each iteration therefore has its own variables, as the spec says
+// below, and assigning to the key in the body does not change which
+// iterations are done.
 //
 // From the Go spec:
 //   The iteration variables may be declared by the "range" clause
 //   using a form of short variable declaration (:=). In this case
 //   their scope is the block of the "for" statement and each
 //   iteration has its own new variables
-// We don't currently do this.
 
 func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *CallsT) {
 	// The parts of the value ranged over.
 	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0]
-	var keyLhs LhsT
-	var valueLhs LhsT
-	if rangeStmt.Tok == token.ILLEGAL {
-		// We make an LHS with an unbound variable.
-		keyVar := MakeVariable("key", types.NewPointer(types.Typ[types.Int]), rangeStmt.For)
-		env.addMakeCell(keyVar)
-		keyLhs = &PointerLhsT{env, "cellRef", "cellSet", keyVar, rangeStmt.For, true}
-	} else {
-		newOkay := rangeStmt.Tok == token.DEFINE
-		keyLhs = cpsLhs(rangeStmt.Key, newOkay, env, calls)
-		if rangeStmt.Value != nil {
-			valueLhs = cpsLhs(rangeStmt.Value, newOkay, env, calls)
+	counterType := types.Type(types.Typ[types.Int])
+	if rangeStmt.Key != nil {
+		keyType := env.frontEnd.TypesInfo.TypeOf(rangeStmt.Key)
+		if keyType != nil {
+			counterType = keyType
 		}
 	}
+	counterVar := MakeVariable("index", types.NewPointer(counterType), rangeStmt.For)
+	env.addMakeCell(counterVar)
+	counter := &PointerLhsT{env, "cellRef", "cellSet", counterVar, rangeStmt.For, true}
+	hasKey := rangeStmt.Key != nil && !isBlank(rangeStmt.Key)
+	hasValue := rangeStmt.Value != nil && !isBlank(rangeStmt.Value)
 	// The loop runs from 0 to rangeLimit, and the values are from
-	// indexPrimop(rangeVal..., key).  Ranging over an integer has no
+	// indexPrimop(rangeVal..., index).  Ranging over an integer has no
 	// values.
 	var rangeLimit NodeT
 	indexPrimop := ""
@@ -634,52 +728,68 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *
 		// The range expression is evaluated once, so a value variable
 		// gets the elements of a copy of the array.  An array pointed
 		// to is not copied.
-		if valueLhs != nil && !isArrayPointer {
+		if hasValue && !isArrayPointer {
 			rangeVal = valueT{freshAggregateCopy(rangeVal.single(), rangeType, calls)}
 		}
 		rangeLimit = MakeLiteral(big.NewInt(rangeType.Len()), types.Typ[types.Int])
 		indexPrimop = "arrayIndex"
 	}
-	if valueLhs != nil && indexPrimop == "" {
+	if hasValue && indexPrimop == "" {
 		panic(fmt.Sprintf("range value over an unsupported type at %s", source(rangeStmt.X.Pos())))
 	}
-	keyLhs.write(valueT{MakeLiteral(big.NewInt(0), types.Typ[types.Int])}, calls)
+	counter.write(valueT{MakeLiteral(big.NewInt(0), types.Typ[types.Int])}, calls)
 	body := func(env *envT, calls *CallsT) {
-		if valueLhs != nil {
+		// The cells of the variables that := declares are made here, at
+		// the start of each iteration.
+		env.currentBlock.Push(calls)
+		index := counter.read(calls).single()
+		newOkay := rangeStmt.Tok == token.DEFINE
+		if hasKey {
+			keyLhs := cpsLhs(rangeStmt.Key, newOkay, env, calls)
+			keyLhs.write(valueT{CopyNodeTree(index)}, calls)
+		}
+		if hasValue {
+			valueLhs := cpsLhs(rangeStmt.Value, newOkay, env, calls)
 			// An aggregate element's address is its value; see PointerLhsT.
 			valueType := valueLhs.valueType()
+			inputs := append(Map(CopyNodeTree, rangeVal), CopyNodeTree(index))
 			if isAggregateType(valueType) {
 				valueVar := MakeVariable("v", valueType)
-				inputs := append(Map(CopyNodeTree, rangeVal), keyLhs.read(calls).single())
 				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{valueVar}, inputs...)
 				valueLhs.write(valueT{MakeReferenceNode(valueVar)}, calls)
 			} else {
 				pointerVar := MakeVariable("v", types.NewPointer(valueType))
-				inputs := append(Map(CopyNodeTree, rangeVal), keyLhs.read(calls).single())
 				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar}, inputs...)
-				// calls.SetLastSource(x.Lbrack)
 				valueVars := env.makePartVars("v", valueType)
 				calls.AddPrimopVarsCall("pointerRef", valueVars, MakeReferenceNode(pointerVar))
 				valueLhs.write(references(valueVars), calls)
 			}
 		}
+		Erase(index) // no more copies are needed
 		cpsStmt(rangeStmt.Body, env, calls)
+		env.currentBlock.Pop()
 	}
 	post := MakeCalls()
-	keyVal := keyLhs.read(post).single()
-	keyVal = MakeReferenceNode(post.BuildCall("+", "keyval", keyVal.(*ReferenceNodeT).Variable.Type, keyVal, 1))
+	index := counter.read(post).single()
+	index = MakeReferenceNode(post.BuildCall("+", "index", counterType, index, 1))
 	post.SetLastSource(rangeStmt.Range)
-	keyLhs.write(valueT{keyVal}, post)
+	counter.write(valueT{index}, post)
 	post.SetLastSource(rangeStmt.Range)
 	condCalls := MakeCalls()
-	keyVal = keyLhs.read(condCalls).single()
-	condVar := condCalls.BuildCall("<", "cond", types.Typ[types.Bool], keyVal, rangeLimit)
+	index = counter.read(condCalls).single()
+	condVar := condCalls.BuildCall("<", "cond", types.Typ[types.Bool], index, rangeLimit)
 	condCalls.SetLastSource(rangeStmt.Range)
-	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, label, rangeStmt.For, env, calls)
+	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, nil, label, rangeStmt.For, env, calls)
 	if indexPrimop == "arrayIndex" {
 		// The limit is a literal, so the loop has only used copies.
 		EraseAll(rangeVal)
 	}
+}
+
+// Whether 'expr' is the blank identifier, '_'.
+func isBlank(expr ast.Expr) bool {
+	ident, isIdent := expr.(*ast.Ident)
+	return isIdent && ident.Name == "_"
 }
 
 // We don't do maps or anything compilicated, so we assume keys are
