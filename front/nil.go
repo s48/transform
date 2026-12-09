@@ -45,14 +45,16 @@ type nilScannerT struct {
 	stack []ast.Node
 }
 
-func findNilTypes(decl *ast.FuncDecl, env *envT) {
+// Finds the types of the 'nil's in 'node', a function declaration or a
+// package variable's initializer.
+func (env *envT) findNilTypes(node ast.Node) {
 	scanner := &nilScannerT{
 		env:        env,
 		info:       env.frontEnd.TypesInfo,
 		signatures: []*types.Signature{},
 		stack:      []ast.Node{},
 	}
-	ast.Inspect(decl, scanner.inspect)
+	ast.Inspect(node, scanner.inspect)
 }
 
 func (scanner *nilScannerT) inspect(node ast.Node) bool {

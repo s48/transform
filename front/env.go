@@ -71,8 +71,7 @@ type PackageBindingT struct {
 	Kind   PackageKindT // what it is bound to
 	Object types.Object // nil if it is not declared in the source
 	// The declaration of a function or method of the package being
-	// compiled, or of its (init), which ConvertFuncs converts; nil
-	// otherwise.
+	// compiled, which ConvertFuncs converts; nil otherwise.
 	Decl *ast.FuncDecl
 }
 
@@ -219,12 +218,13 @@ func (env *envT) bindIdent(ident *ast.Ident) []*VariableT {
 	return vars
 }
 
-// Finds the local variables in 'decl' whose addresses are taken, as by
+// Finds the local variables in 'node', a function declaration or a
+// package variable's initializer, whose addresses are taken, as by
 // '&x', and whose types have several parts.  Such a variable is not
 // split into its parts: it has one cell, which holds all of them, so
 // that its address is the cell's.
-func findAddressTaken(decl *ast.FuncDecl, env *envT) {
-	ast.Inspect(decl, func(node ast.Node) bool {
+func (env *envT) findAddressTaken(node ast.Node) {
+	ast.Inspect(node, func(node ast.Node) bool {
 		unary, isUnary := node.(*ast.UnaryExpr)
 		if isUnary && unary.Op == token.AND {
 			ident, isIdent := ast.Unparen(unary.X).(*ast.Ident)
