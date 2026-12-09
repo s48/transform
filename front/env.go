@@ -70,6 +70,10 @@ type PackageBindingT struct {
 	Name   string       // 'name' or, for methods, 'T.name'
 	Kind   PackageKindT // what it is bound to
 	Object types.Object // nil if it is not declared in the source
+	// The declaration of a function or method of the package being
+	// compiled, or of its (init), which ConvertFuncs converts; nil
+	// otherwise.
+	Decl *ast.FuncDecl
 }
 
 func (binding *PackageBindingT) PackagePath() string { return binding.Path }

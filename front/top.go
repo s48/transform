@@ -43,13 +43,24 @@ type FrontEndT struct {
 	substitutes map[string]string
 
 	Bindings BindingsT
-	Funcs    map[*VariableT]*ast.FuncDecl
-	// Package variables' initializers, or nil for none or a shared one.
-	Values map[*VariableT]ast.Expr
+	// The functions and methods of the package being compiled, in source
+	// order.  Its (init) is not included.
+	packageFuncs []PackageFuncT
+	// The name of the entry point, or "" if the package is not a
+	// program's main one (see SetEntryPoint).
+	entryPointName string
+	// The variables of the entry point and of (init), or nil if there
+	// are none.  Set by ConvertFuncs.
+	entryPoint *VariableT
+	initProc   *VariableT
+	// The package variables of the package being compiled, in source
+	// order (see PackageVars).
+	packageVars []PackageVarT
 	// The identifiers that declare package variables, for (init).
 	varIdents map[types.Object]*ast.Ident
-	// The number of 'init' functions bound so far in each package.
-	initCounts map[*types.Package]int
+	// The number of 'init' functions bound so far in the package that
+	// ProcessDecls is processing.
+	initCount int
 	// The parts of a value of a type, which are the types of the CPS
 	// values that represent it, in order, such as the data pointer, the
 	// length and the capacity of a slice.  Most types have one part, the
@@ -73,10 +84,7 @@ func MakeFrontEnd(builtinPackages []string, buildTags []string, parts func(types
 		substitutes:     map[string]string{},
 		FileSet:         token.NewFileSet(),
 		Bindings:        BindingsT{},
-		Funcs:           map[*VariableT]*ast.FuncDecl{},
-		Values:          map[*VariableT]ast.Expr{},
 		varIdents:       map[types.Object]*ast.Ident{},
-		initCounts:      map[*types.Package]int{},
 		TypesInfo: &types.Info{
 			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
@@ -296,21 +304,24 @@ func (frontEnd *FrontEndT) typeCheckPackage(pkg *PackageT, conf *types.Config) {
 // ----------------------------------------------------------------
 
 func (frontEnd *FrontEndT) ProcessDecls() {
-	for _, pkg := range frontEnd.Packages {
+	for i, pkg := range frontEnd.Packages {
+		frontEnd.initCount = 0
 		for _, astFile := range pkg.AstFiles {
 			for _, decl := range astFile.Decls {
-				frontEnd.processPackageDecl(decl)
+				frontEnd.processPackageDecl(decl, i != 0)
 			}
 		}
 	}
 }
 
-func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl) {
+// 'isImported' is true if 'rawDecl' is in one of the imports of the
+// package being compiled and false if it is in that package itself.
+func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl, isImported bool) {
 	switch decl := rawDecl.(type) {
 	case *ast.GenDecl:
 		switch decl.Tok {
 		case token.VAR:
-			frontEnd.processVarDecl(decl)
+			frontEnd.processVarDecl(decl, isImported)
 		case token.IMPORT, token.CONST, token.TYPE:
 			// IMPORT, CONST, and TYPE are handled by Go.
 		default:
@@ -319,24 +330,38 @@ func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl) {
 	case *ast.FuncDecl:
 		frontEnd.checkErrorMethod(decl)
 		vart := frontEnd.bindPackageIdent(decl.Name)
-		frontEnd.Funcs[vart] = decl
+		if isImported {
+			break
+		}
+		// A package can have several 'init' functions.  They are
+		// numbered in the order they are declared, as Go's linker does.
+		if decl.Recv == nil && decl.Name.Name == "init" {
+			PackageBinding(vart).Name = fmt.Sprintf("init.%d", frontEnd.initCount)
+			frontEnd.initCount += 1
+		}
+		PackageBinding(vart).Decl = decl
+		frontEnd.packageFuncs = append(frontEnd.packageFuncs,
+			PackageFuncT{Var: vart, Decl: decl})
 	default:
 		panic(fmt.Sprintf("unrecognized top-level declaration %v", decl))
 	}
 }
 
-func (frontEnd *FrontEndT) processVarDecl(decl *ast.GenDecl) {
+func (frontEnd *FrontEndT) processVarDecl(decl *ast.GenDecl, isImported bool) {
 	for _, rawSpec := range decl.Specs {
 		spec := rawSpec.(*ast.ValueSpec)
 		for i, name := range spec.Names {
 			vart := frontEnd.bindPackageIdent(name)
 			frontEnd.varIdents[frontEnd.TypesInfo.ObjectOf(name)] = name
-			// Several variables can share one initializer, a call.
-			if len(spec.Values) == len(spec.Names) {
-				frontEnd.Values[vart] = spec.Values[i]
-			} else {
-				frontEnd.Values[vart] = nil
+			if isImported {
+				continue
 			}
+			// Several variables can share one initializer, a call.
+			var value ast.Expr
+			if len(spec.Values) == len(spec.Names) {
+				value = spec.Values[i]
+			}
+			frontEnd.addPackageVar(vart, value)
 		}
 	}
 }
@@ -348,13 +373,6 @@ func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {
 	}
 	vart := MakeVariable(ident.Name, obj.Type(), ident.Pos())
 	name := objectName(obj)
-	// A package can have several 'init' functions.  They are numbered
-	// in the order they are declared, as Go's linker does.
-	if name == "init" {
-		name = fmt.Sprintf("init.%d", frontEnd.initCounts[obj.Pkg()])
-		frontEnd.initCounts[obj.Pkg()] += 1
-	}
-	// The back end names its symbol from the types.Object.
 	vart.Flags[PackageFlag] = &PackageBindingT{
 		Path:   obj.Pkg().Path(),
 		Name:   name,
@@ -403,23 +421,21 @@ func (frontEnd *FrontEndT) CompiledPackage() *PackageT {
 	return frontEnd.Packages[0]
 }
 
-// Whether 'decl' is a function of the package being compiled.
-func (frontEnd *FrontEndT) isImported(decl *ast.FuncDecl) bool {
-	return frontEnd.TypesInfo.Defs[decl.Name].Pkg() !=
-		frontEnd.CompiledPackage().TypesPackage
+// A function or method of the package being compiled and its
+// declaration.
+type PackageFuncT struct {
+	Var  *VariableT
+	Decl *ast.FuncDecl
 }
 
 // The variables of the functions of the package being compiled, in
 // source order, for compiling all of them, as for a package that is not
 // a program's main one.
-func (frontEnd *FrontEndT) CompiledFuncs() []*VariableT {
-	vars := []*VariableT{}
-	for vart, decl := range frontEnd.Funcs {
-		if !frontEnd.isImported(decl) {
-			Push(&vars, vart)
-		}
+func (frontEnd *FrontEndT) compiledFuncs() []*VariableT {
+	vars := make([]*VariableT, len(frontEnd.packageFuncs))
+	for i, packageFunc := range frontEnd.packageFuncs {
+		vars[i] = packageFunc.Var
 	}
-	slices.SortFunc(vars, func(x, y *VariableT) int { return int(x.Source) - int(y.Source) })
 	return vars
 }
 
@@ -453,12 +469,44 @@ func (frontEnd *FrontEndT) ImportHeight() int {
 
 // ----------------------------------------------------------------
 
-// Converts the procedures in 'roots' and anything else in the
-// package that they refer to.  Also returns the variables of the
-// forwarders for method expressions used as values, in order of name,
-// whose code the back end makes (see ForwarderT).
+// Makes the package being compiled a program's main one, whose entry
+// point is the function 'name'.  ConvertFuncs then converts only the
+// procedures that the entry point and (init) need.  Otherwise it
+// converts all of the package's functions, which other packages may
+// call.
+func (frontEnd *FrontEndT) SetEntryPoint(name string) {
+	frontEnd.entryPointName = name
+}
+
+// The variable of the entry point, or nil if there is none.  Set by
+// ConvertFuncs.
+func (frontEnd *FrontEndT) EntryPoint() *VariableT {
+	return frontEnd.entryPoint
+}
+
+// The variable of (init), or nil if there is nothing for it to do.  Set
+// by ConvertFuncs.
+func (frontEnd *FrontEndT) InitProc() *VariableT {
+	return frontEnd.initProc
+}
+
+// The variable of the function 'name' of the package being compiled.
+func (frontEnd *FrontEndT) findEntryPoint(name string) *VariableT {
+	for _, packageFunc := range frontEnd.packageFuncs {
+		// Methods can have the same name as the entry point.
+		if packageFunc.Decl.Recv == nil && packageFunc.Decl.Name.Name == name {
+			return packageFunc.Var
+		}
+	}
+	panic(fmt.Sprintf("entry point '%s' not found", name))
+}
+
+// Converts the entry point, or, if there is none, all of the package's
+// functions, and its (init), and anything else in the package that they
+// refer to.  The entry point comes first.  Also returns the variables of
+// the forwarders for method expressions used as values, in order of
+// name, whose code the back end makes (see ForwarderT).
 func (frontEnd *FrontEndT) ConvertFuncs(
-	roots []*VariableT,
 	debug bool,
 ) ([]*VariableT, []*CallNodeT, []*VariableT) {
 	env := MakeEnv(frontEnd)
@@ -466,38 +514,30 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 	vals := []*CallNodeT{}
 	converted := NewSet[*VariableT]()
 	convertFunc := func(vart *VariableT) {
-		funcDecl := frontEnd.Funcs[vart]
-		if converted.Contains(vart) || funcDecl == nil || frontEnd.isImported(funcDecl) {
+		binding := PackageBinding(vart)
+		if converted.Contains(vart) || binding == nil || binding.Decl == nil {
 			return
 		}
-		converted.Add(vart)
-		// fmt.Printf("converting %s\n", vart)
-		funcType := frontEnd.TypesInfo.Defs[funcDecl.Name].Type()
-		name := funcDecl.Name.Name
-		if funcDecl.Recv != nil {
-			// T.m, so that methods of different types have different names.
-			recvType := funcType.(*types.Signature).Recv().Type()
-			pointer, isPointer := recvType.(*types.Pointer)
-			if isPointer {
-				recvType = pointer.Elem()
-			}
-			name = recvType.(*types.Named).Obj().Name() + "." + name
-		}
-		findNilTypes(funcDecl, env)
-		findAddressTaken(funcDecl, env)
-		val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
-		// Only top-level procedures can be checked, as nested ones may
-		// have free variables.
-		CheckNode(val)
+		val := frontEnd.convertFunc(binding.Decl, env)
 		if debug {
 			fmt.Printf("%s CPS ================", vart)
 			PpCps(val)
 		}
+		converted.Add(vart)
 		Push(&vars, vart)
 		Push(&vals, val)
 	}
-	for _, root := range roots { //frontEnd.CompiledFuncs() {
-		convertFunc(root)
+	if frontEnd.entryPointName == "" {
+		for _, root := range frontEnd.compiledFuncs() {
+			convertFunc(root)
+		}
+	} else {
+		frontEnd.entryPoint = frontEnd.findEntryPoint(frontEnd.entryPointName)
+		convertFunc(frontEnd.entryPoint)
+	}
+	frontEnd.initProc = frontEnd.makeInitProc()
+	if frontEnd.initProc != nil {
+		convertFunc(frontEnd.initProc)
 	}
 	// Keep adding functions as they are referenced.
 	for 0 < len(env.newPackageVars) {
@@ -512,6 +552,26 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 		Push(&forwarders, env.forwarders[name])
 	}
 	return vars, vals, forwarders
+}
+
+// Convert a FuncDecl into CPS.
+func (frontEnd *FrontEndT) convertFunc(funcDecl *ast.FuncDecl, env *envT) *CallNodeT {
+	funcType := frontEnd.TypesInfo.Defs[funcDecl.Name].Type()
+	name := funcDecl.Name.Name
+	if funcDecl.Recv != nil {
+		// T.m, so that methods of different types have different names.
+		recvType := funcType.(*types.Signature).Recv().Type()
+		pointer, isPointer := recvType.(*types.Pointer)
+		if isPointer {
+			recvType = pointer.Elem()
+		}
+		name = recvType.(*types.Named).Obj().Name() + "." + name
+	}
+	findNilTypes(funcDecl, env)
+	findAddressTaken(funcDecl, env)
+	val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
+	CheckNode(val)
+	return val
 }
 
 func SimplifyTopLevel(lambda *CallNodeT) {
