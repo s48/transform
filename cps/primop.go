@@ -135,13 +135,6 @@ type RegUseSpecT struct {
 	Fixed RegisterT
 }
 
-// For values passed by jumps, which only need to be in some register, as
-// they just pass values along.  The generic primops in base_primop.go also use
-// it for JumpLambda outputs and procedure arguments, which back ends
-// replace with their own register usage.
-var jumpRegisterClass = &RegisterClassT{Name: "jump", Registers: nil}
-var JumpRegUseSpec = &RegUseSpecT{Class: jumpRegisterClass, PhaseOffset: EarlyRegUse}
-
 // A set of registers.
 type RegisterClassT struct {
 	Name string

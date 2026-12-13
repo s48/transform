@@ -621,6 +621,17 @@ type expressionFunctionT func(args []expressionValueT) (expressionValueT, bool)
 
 var expressionFunctions = map[string]expressionFunctionT{}
 
+var goOpToken = map[string]token.Token{"+": token.ADD,
+	"-":  token.SUB,
+	"*":  token.MUL,
+	"/":  token.QUO_ASSIGN, // constant.BinaryOp(QUO) gives a rational; QUO_ASSIGN truncates to an integer
+	"%":  token.REM,
+	"&":  token.AND,
+	"|":  token.OR,
+	"^":  token.XOR,
+	"&^": token.AND_NOT,
+}
+
 func init() {
 	for name, op := range goOpToken {
 		expressionFunctions[name] = binaryExpressionFunction(op)

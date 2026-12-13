@@ -10,6 +10,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 // The pattern rules (see pattern.go) are tried first, except for those
@@ -178,6 +179,30 @@ func SimplifyProcCall(call *CallNodeT) {
 		InlineProcedureCall(call, called.(*CallNodeT))
 	} else {
 		DefaultSimplify(call)
+	}
+}
+
+// methodValue(m, x) is the method value x.m, a procedure that calls the
+// method 'm' with 'x' as its receiver.  'x' has already been adjusted
+// to the method's receiver type.  A call to the method value is a call
+// to 'm' with 'x' as its first argument, which the simplifier makes it,
+// so that the method can be inlined.  If the method value is still
+// used as a value after that, the back end makes it a closure that
+// holds the receiver.  The method has no closure parameter, as calls
+// through the closure enter it at an entry point that replaces the
+// closure with the receiver.
+//
+// The rest of the tree is simplified first, so that the calls changed
+// here have been simplified, as ReplaceInput marks them as changed.
+func SimplifyMethodValue(call *CallNodeT) {
+	simplifyInputs(call)
+	SimplifyNext(call)
+	for _, ref := range slices.Clone(call.Outputs[0].Refs) {
+		caller := ref.Parent()
+		if caller.IsCall() && ref.Index() == caller.CalledArg() {
+			InsertInput(caller, caller.ArgumentStart(), CopyNodeTree(call.Inputs[1]))
+			ReplaceInput(ref, CopyNodeTree(call.Inputs[0]))
+		}
 	}
 }
 
@@ -406,6 +431,44 @@ func SimplifyBooleanOp(call *CallNodeT, condPrimop string, negate bool) {
 	RemoveCall(call)
 }
 
+// An 'if' of a literal is replaced by the arm it selects.
+func SimplifyIf(call *CallNodeT) {
+	x := call.Inputs[0]
+	if IsLiteralNode(x) {
+		value := x.(*LiteralNodeT).Constant()
+		if value.Kind() == constant.Bool {
+			nextIndex := 1
+			if constant.BoolVal(value) {
+				nextIndex = 0
+			}
+			ReplaceNext(call, DetachNext(call.Next[nextIndex]))
+			return
+		}
+	}
+	DefaultSimplify(call)
+}
+
+// A conditional, such as if< or if=, of two literals is replaced by the
+// arm it selects; 'tok' is the comparison.  A comparison of values with
+// several parts, such as strings, has an input for each part, and is not
+// folded here.
+func SimplifyCond(call *CallNodeT, tok token.Token) {
+	x := call.Inputs[0]
+	y := call.Inputs[1]
+	if len(call.Inputs) == 2 && IsLiteralNode(x) && IsLiteralNode(y) {
+		nextIndex := 1
+		if constant.Compare(x.(*LiteralNodeT).Constant(),
+			tok,
+			y.(*LiteralNodeT).Constant()) {
+
+			nextIndex = 0
+		}
+		ReplaceNext(call, DetachNext(call.Next[nextIndex]))
+	} else {
+		DefaultSimplify(call)
+	}
+}
+
 // Inlines 'proc' as the procedure called by 'call', a procCall, by
 // making 'call' a let that binds the procedure's parameters.
 //
@@ -490,6 +553,14 @@ func wrapInt(value constant.Value, typ types.Type) constant.Value {
 		}
 	}
 	return value
+}
+
+// Literals are folded, and put second in the inputs of commutative
+// operators, by the pattern rules, which are tried first (see
+// simplifyCall).  A zero divisor is not folded, so that it gets here.
+func SimplifyArithBinop(call *CallNodeT) {
+	CheckDivisor(call)
+	DefaultSimplify(call)
 }
 
 // Dividing by a constant zero is a compile-time error.  Go rejects it

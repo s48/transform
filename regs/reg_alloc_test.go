@@ -363,13 +363,3 @@ func TestConnectJump(t *testing.T) {
 		t.Errorf("exit use should have no ends")
 	}
 }
-
-func TestJumpRegisterUsage(t *testing.T) {
-	call := cps.MakeCall(&cps.JumpPrimopT{}, nil,
-		cps.MakeReferenceNode(cps.MakeVariable("target", nil)),
-		cps.MakeReferenceNode(cps.MakeVariable("x", nil)))
-	inputs, _ := call.Primop.RegisterUsage(call)
-	if len(inputs) != 2 || inputs[0] != nil || inputs[1] != cps.JumpRegUseSpec {
-		t.Errorf("wrong jump input specs %v", inputs)
-	}
-}
