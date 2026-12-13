@@ -1,7 +1,8 @@
 // Copyright 2024 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-// Very basic S-expression parser.
+// Very basic S-expression parser.  'x is read as (quote x), and
+// comments go from a ';' to the end of the line.
 
 package util
 
@@ -39,6 +40,9 @@ func (sexp *SExpT) String() string {
 		if len(sexp.List) == 0 {
 			return "()"
 		}
+		if sexp.IsQuote() {
+			return "'" + sexp.List[1].String()
+		}
 		result := "(" + sexp.List[0].String()
 		for _, s := range sexp.List[1:] {
 			result += " " + s.String()
@@ -48,40 +52,77 @@ func (sexp *SExpT) String() string {
 	panic("bad S-expression")
 }
 
+// True if 'sexp' is (quote x), which is how 'x is read.
+func (sexp *SExpT) IsQuote() bool {
+	return sexp.Kind == SExpList &&
+		len(sexp.List) == 2 &&
+		sexp.List[0].Kind == SExpSymbol &&
+		sexp.List[0].Symbol == "quote"
+}
+
+// Parses the first S-expression in 'data'.  Returns nil if there is none.
 func ParseSExp(data string) *SExpT {
+	return parseSExp(tokenizer(data), nil)
+}
+
+// Parses all of the S-expressions in 'data'.
+func ParseSExps(data string) []*SExpT {
 	tokens := tokenizer(data)
-	var recur func(list *SExpT) *SExpT
-	recur = func(list *SExpT) *SExpT {
-		for {
-			next := tokens()
-			if next == "\x29" {
-				if list == nil {
-					panic("unexpected '\x29'")
-				} else {
-					return nil
-				}
-			}
-			nextSExp := &SExpT{}
-			if next == "\x28" {
-				nextSExp.Kind = SExpList
-				recur(nextSExp)
-			} else {
-				i, err := strconv.Atoi(next)
-				if err == nil {
-					nextSExp.Kind = SExpInt
-					nextSExp.Integer = i
-				} else {
-					nextSExp.Kind = SExpSymbol
-					nextSExp.Symbol = next
-				}
-			}
-			if list == nil {
-				return nextSExp
-			}
-			list.List = append(list.List, nextSExp)
+	sexps := []*SExpT{}
+	for {
+		sexp := parseSExp(tokens, nil)
+		if sexp == nil {
+			return sexps
 		}
+		sexps = append(sexps, sexp)
 	}
-	return recur(nil)
+}
+
+// If 'list' is nil, this parses the next S-expression and returns it,
+// or nil at the end of the data.  Otherwise it adds S-expressions to
+// 'list' until it reads the closing parenthesis, and returns nil.
+func parseSExp(tokens func() string, list *SExpT) *SExpT {
+	for {
+		next := tokens()
+		if next == "" {
+			if list != nil {
+				panic("missing '\x29'")
+			}
+			return nil
+		}
+		if next == "\x29" {
+			if list == nil {
+				panic("unexpected '\x29'")
+			} else {
+				return nil
+			}
+		}
+		nextSExp := &SExpT{}
+		if next == "\x28" {
+			nextSExp.Kind = SExpList
+			parseSExp(tokens, nextSExp)
+		} else if next == "'" {
+			quoted := parseSExp(tokens, nil)
+			if quoted == nil {
+				panic("nothing after a quote")
+			}
+			nextSExp.Kind = SExpList
+			nextSExp.List = []*SExpT{{Kind: SExpSymbol, Symbol: "quote"}, quoted}
+		} else {
+			i, err := strconv.Atoi(next)
+			if err == nil {
+				nextSExp.Kind = SExpInt
+				nextSExp.Integer = i
+			} else {
+				nextSExp.Kind = SExpSymbol
+				nextSExp.Symbol = next
+			}
+		}
+		if list == nil {
+			return nextSExp
+		}
+		list.List = append(list.List, nextSExp)
+	}
 }
 
 func tokenizer(data string) func() string {
@@ -119,6 +160,14 @@ func nextToken(reader *bufio.Reader) string {
 			panic(err)
 		} else if unicode.IsSpace(c) {
 			continue
+		} else if c == ';' {
+			// A comment, which goes to the end of the line.
+			for err == nil && c != '\n' {
+				c, _, err = reader.ReadRune()
+			}
+			continue
+		} else if c == '\'' {
+			return "'"
 		} else if c == '\x28' {
 			return "\x28"
 		} else if c == '\x29' {
@@ -136,8 +185,10 @@ func nextToken(reader *bufio.Reader) string {
 	}
 }
 
+// The operator characters are there so that Go's operators can be
+// symbols.  A '-' followed by digits is a negative integer.
 func isSymbolConstituent(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == ':' || r == '_' || r == '*' || r == '&'
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(":_*&+-/%|^<>=!", r)
 }
 
 /*

@@ -269,37 +269,11 @@ var goOpToken = map[string]token.Token{"+": token.ADD,
 	"&^": token.AND_NOT,
 }
 
-// Operators whose operands can be swapped.
-var commutativeOps = map[string]bool{"+": true, "*": true, "&": true, "|": true, "^": true}
-
+// Literals are folded, and put second in the inputs of commutative
+// operators, by the pattern rules, which are tried first (see
+// simplifyCall).  A zero divisor is not folded, so that it gets here.
 func SimplifyArithBinop(call *CallNodeT) {
-	x := call.Inputs[0]
-	y := call.Inputs[1]
-	name := call.Primop.Name()
 	CheckDivisor(call)
-	if IsLiteralNode(x) {
-		if IsLiteralNode(y) {
-			xLit := x.(*LiteralNodeT)
-			xLit.Value = constant.BinaryOp(xLit.Constant(),
-				goOpToken[name],
-				y.(*LiteralNodeT).Constant())
-			WrapIntLiteral(xLit)
-			DetachInput(y)
-			RemoveNullInputs(call, 1)
-			call.Primop = LookupPrimop("let")
-			MarkChanged(call)
-			return
-		} else if !IsLiteralNode(y) && commutativeOps[name] {
-			// If only one literal put it second.  This makes code
-			// generation easier and will help with simplifying
-			// expressions like '(x + 3) + 4'.
-			temp := DetachInput(x)
-			AttachInput(call, 0, DetachInput(y))
-			AttachInput(call, 1, temp)
-			MarkChanged(call)
-			return
-		}
-	}
 	DefaultSimplify(call)
 }
 

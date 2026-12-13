@@ -12,13 +12,22 @@ import (
 	"go/types"
 )
 
+// The pattern rules (see pattern.go) are tried first, except for those
+// that look at the uses of the call's output, which wait until the code
+// below the call has been simplified.
 func simplifyCall(call *CallNodeT) {
+	if applyFlatPatterns(call) {
+		return
+	}
 	primop, okay := call.Primop.(SimplifierT)
 	if okay {
 		primop.Simplify(call)
 	} else {
 		simplifyInputs(call)
 		SimplifyNext(call)
+	}
+	if call.IsSimplified() && call.Parent() != nil {
+		applyNestedPatterns(call)
 	}
 }
 
@@ -455,23 +464,32 @@ type IntegerTypeT interface {
 // arithmetic does at run time.  Literals whose type is not an
 // IntegerTypeT are left as they are.
 func WrapIntLiteral(lit *LiteralNodeT) {
-	typ, okay := lit.Type.(IntegerTypeT)
-	if !okay || lit.Constant().Kind() != constant.Int {
-		return
+	_, okay := lit.Type.(IntegerTypeT)
+	if okay {
+		lit.Value = wrapInt(lit.Constant(), lit.Type)
 	}
-	numBytes, signed := typ.IntegerSize()
+}
+
+// 'value' wrapped to the range of 'typ', if 'value' is an integer and
+// 'typ' is an IntegerTypeT.
+func wrapInt(value constant.Value, typ types.Type) constant.Value {
+	integerType, okay := typ.(IntegerTypeT)
+	if !okay || value.Kind() != constant.Int {
+		return value
+	}
+	numBytes, signed := integerType.IntegerSize()
 	one := constant.MakeInt64(1)
 	modulus := constant.Shift(one, token.SHL, uint(numBytes*8))
 	mask := constant.BinaryOp(modulus, token.SUB, one)
 	// AND treats negative values as two's complement.
-	value := constant.BinaryOp(lit.Constant(), token.AND, mask)
+	value = constant.BinaryOp(value, token.AND, mask)
 	if signed {
 		half := constant.Shift(one, token.SHL, uint(numBytes*8-1))
 		if constant.Compare(half, token.LEQ, value) {
 			value = constant.BinaryOp(value, token.SUB, modulus)
 		}
 	}
-	lit.Value = value
+	return value
 }
 
 // Dividing by a constant zero is a compile-time error.  Go rejects it

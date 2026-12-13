@@ -13,8 +13,8 @@ import (
 	"github.com/s48/transform/util"
 )
 
-// The CPS intermediate language has four types of nodes,
-// call nodes and three kinds of inputs nodes.
+// The CPS intermediate language has three types of nodes,
+// call nodes, reference nodes, and literal nodes.
 //
 // Call nodes represent a call to some primitive operation.  A call
 // node has five main elements:
