@@ -94,12 +94,10 @@ func applyFlatPatterns(call *CallNodeT) bool {
 	return false
 }
 
-// Applies a rule with nested calls that matches with 'call' as its
-// highest call.  If call's output has several uses, a rule is applied
-// only if there is a match for each use.  Only the match for the first
-// use is applied; applying it marks 'call' as changed, so the remaining
-// uses are matched again when call is resimplified.  Returns true if a
-// rule was applied.
+// Applies rules with nested calls that match with 'call' as their
+// highest call.  If call's output has several uses, rules are applied
+// only if each use has a match, possibly of a different rule.  Returns
+// true if a rule was applied.
 func applyNestedPatterns(call *CallNodeT) bool {
 	if len(call.Outputs) != 1 {
 		return false
@@ -108,17 +106,27 @@ func applyNestedPatterns(call *CallNodeT) bool {
 	if len(refs) == 0 {
 		return false
 	}
-	var first *patternMatchT
+	// Found before any are applied, as applying one changes the uses.
+	matches := make([]*patternMatchT, len(refs))
 	for i, ref := range refs {
-		match := matchNestedPatterns(call, ref)
-		if match == nil {
+		matches[i] = matchNestedPatterns(call, ref)
+		if matches[i] == nil {
 			return false
 		}
-		if i == 0 {
-			first = match
+	}
+	// Two uses can be in the same match, as in (+ x x), and so the
+	// matches found for them share calls.  Only the first of those is
+	// applied.  The uses that remain are matched again when 'call' is
+	// resimplified, as applying a match marks call as changed.
+	rewritten := map[*CallNodeT]bool{} // the calls in the applied matches
+	for _, match := range matches {
+		if !match.sharesCalls(rewritten) {
+			for _, matched := range match.calls {
+				rewritten[matched] = true
+			}
+			match.apply()
 		}
 	}
-	first.apply()
 	return true
 }
 
@@ -136,6 +144,17 @@ func matchNestedPatterns(call *CallNodeT, ref *ReferenceNodeT) *patternMatchT {
 		}
 	}
 	return nil
+}
+
+// True if a call in 'match', other than the one the match starts from,
+// is in 'calls'.
+func (match *patternMatchT) sharesCalls(calls map[*CallNodeT]bool) bool {
+	for _, call := range match.calls {
+		if call != match.root && calls[call] {
+			return true
+		}
+	}
+	return false
 }
 
 // The call whose output 'ref' refers to has matched 'pattern'.  Match
