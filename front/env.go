@@ -73,6 +73,11 @@ type PackageBindingT struct {
 	// The declaration of a function or method of the package being
 	// compiled, which ConvertFuncs converts; nil otherwise.
 	Decl *ast.FuncDecl
+	// Returns a new copy of a procedure of another package, made from its
+	// template, to be inlined in place of a reference to it.  The back
+	// end sets this for the procedures that have templates; it is nil for
+	// everything else.
+	CopyProc func() *CallNodeT
 }
 
 func (binding *PackageBindingT) PackagePath() string { return binding.Path }

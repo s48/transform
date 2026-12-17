@@ -593,6 +593,10 @@ func SimplifyTopLevel(lambda *CallNodeT) {
 	SimplifyNext(lambda)
 	CheckNode(lambda)
 
+	// Simplifications that depend on what is known from the code above.
+	SimplifyWithContext(lambda)
+	CheckNode(lambda)
+
 	// Removing any unused inputs to jump lambdas.
 	RemoveUnusedInputs(lambda)
 	CheckNode(lambda)

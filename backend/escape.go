@@ -48,8 +48,8 @@ import (
 // get to zero.
 // Which of each procedure's parameters escape is recorded on its
 // variable (EscapingParamsFlag), for the back end to keep for the
-// packages compiled later, whose procedure-call primop gives it back
-// (EscapingParamsT).
+// packages compiled later, where it puts the flag on the variables of
+// the procedures that they import.
 //
 // As the address of an object in the frame is never stored, other than
 // as the data of another object in the frame, and the procedures that
@@ -63,7 +63,9 @@ import (
 const NoEscapeFlag = "noEscape"
 
 // The flag on a package procedure's variable that says which of its
-// parameters escape, a []bool.
+// parameters escape, a []bool.  FindEscapes sets it for the procedures of
+// the package being compiled, and the back end sets it beforehand for
+// those of the packages compiled earlier.
 const EscapingParamsFlag = "escapingParams"
 
 // Implemented by primops whose outputs may refer to the data that an
@@ -73,14 +75,6 @@ const EscapingParamsFlag = "escapingParams"
 // that may hold an address are followed (see mayHoldAddress).
 type RefersToInputDataT interface {
 	RefersToInputData(call *cps.CallNodeT, i int) bool
-}
-
-// Implemented by the procedure-call primop.  For a call to a procedure
-// of a package compiled earlier, EscapingParams returns which of its
-// parameters escape, and nil for any other call.  Parameter i is input
-// i+1 of the call, after the procedure.
-type EscapingParamsT interface {
-	EscapingParams(call *cps.CallNodeT) []bool
 }
 
 // How a value that may not escape is used.
@@ -298,12 +292,12 @@ func (analysis *escapeAnalysisT) passParam(call *cps.CallNodeT, index int, link 
 	// The procedure's output 0 is its continuation, so its parameters
 	// start at output 1.
 	param := index - call.ArgumentStart() + 1
-	callee := analysis.procs[call.InputVariable(call.CalledArg())]
+	calleeVar := call.InputVariable(call.CalledArg())
+	callee := analysis.procs[calleeVar]
 	if callee == nil {
 		var escaping []bool
-		primop, isEscaping := call.Primop.(EscapingParamsT)
-		if isEscaping {
-			escaping = primop.EscapingParams(call)
+		if calleeVar != nil {
+			escaping, _ = calleeVar.Flags[EscapingParamsFlag].([]bool)
 		}
 		if escaping == nil {
 			return "passed to a procedure that isn't known"

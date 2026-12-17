@@ -697,6 +697,12 @@ func (queue *QueueT[T]) Dequeue() T {
 }
 
 //----------------------------------------------------------------
+
+func SortVariables(vars []*VariableT) {
+	slices.SortFunc(vars, func(x, y *VariableT) int { return x.Id - y.Id })
+}
+
+//----------------------------------------------------------------
 // Array comprehension routines borrowed from Scheme.
 
 func Every[T any](predicate func(T) bool, slice []T) bool {

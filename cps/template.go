@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"maps"
 )
 
 // The code here linearizes CPS nodes into 'templates' that can
@@ -17,11 +18,15 @@ import (
 // Only package-level procedures can be templated.  Every variable
 // they reference is either bound within the procedure or is a package
 // variable, which is referred to by its package path and name.
+//
+// Source positions are kept as a file name and an offset, as each
+// compilation has its own token.FileSet.  The file must be in the
+// FileSet of the compilation that the template is printed in.
 
 // The templates are in tree order: each call is followed by its inputs
 // and then its next calls.
-func MakeTemplate(proc *CallNodeT) []NodeTemplateT {
-	maker := &templateMakerT{binderDepth: 1}
+func MakeTemplate(proc *CallNodeT, fileSet *token.FileSet) []NodeTemplateT {
+	maker := &templateMakerT{binderDepth: 1, fileSet: fileSet}
 	maker.call(proc)
 	return maker.templates
 }
@@ -32,6 +37,22 @@ type templateMakerT struct {
 	// start at 1, so a call with a zero flag is not in the procedure.
 	binderDepth int
 	templates   []NodeTemplateT
+	fileSet     *token.FileSet
+}
+
+// A source position, as a file name and an offset in the file, or the
+// empty file name for token.NoPos.
+type templatePosT struct {
+	file   string
+	offset int
+}
+
+func (maker *templateMakerT) pos(pos token.Pos) templatePosT {
+	if !pos.IsValid() {
+		return templatePosT{}
+	}
+	file := maker.fileSet.File(pos)
+	return templatePosT{file.Name(), file.Offset(pos)}
 }
 
 func (maker *templateMakerT) add(template NodeTemplateT) {
@@ -48,15 +69,34 @@ type templatePrinterT struct {
 	// The calls, from the root down, that bind the variables in scope.
 	binders []*CallNodeT
 	lookup  func(packagePath string, name string) *VariableT
+	files   map[string]*token.File
+}
+
+func (printer *templatePrinterT) pos(pos templatePosT) token.Pos {
+	if pos.file == "" {
+		return token.NoPos
+	}
+	file := printer.files[pos.file]
+	if file == nil {
+		panic("PrintTemplate: no file " + pos.file)
+	}
+	return file.Pos(pos.offset)
 }
 
 // Remakes the procedure from its templates.  'lookup' returns the
 // variable for a package variable, from its package path and name.
+// The source positions are put in 'fileSet'.
 func PrintTemplate(
 	templates []NodeTemplateT,
 	lookup func(packagePath string, name string) *VariableT,
+	fileSet *token.FileSet,
 ) *CallNodeT {
-	printer := &templatePrinterT{templates: templates, lookup: lookup}
+	files := map[string]*token.File{}
+	fileSet.Iterate(func(file *token.File) bool {
+		files[file.Name()] = file
+		return true
+	})
+	printer := &templatePrinterT{templates: templates, lookup: lookup, files: files}
 	proc := printer.print().(*CallNodeT)
 	if printer.next != len(templates) {
 		panic(fmt.Sprintf("PrintTemplate used %d of %d templates",
@@ -76,14 +116,14 @@ func (printer *templatePrinterT) print() NodeT {
 type literalTemplateT struct {
 	Value  ConstantT
 	Type   types.Type
-	Source token.Pos
+	Source templatePosT
 }
 
 func (maker *templateMakerT) literal(node *LiteralNodeT) {
 	maker.add(&literalTemplateT{
 		Value:  node.Value,
 		Type:   node.Type,
-		Source: node.source,
+		Source: maker.pos(node.source),
 	})
 }
 
@@ -91,7 +131,7 @@ func (template *literalTemplateT) print(printer *templatePrinterT) NodeT {
 	return &LiteralNodeT{
 		Value:     template.Value,
 		Type:      template.Type,
-		NodeBaseT: NodeBaseT{source: template.Source}}
+		NodeBaseT: NodeBaseT{source: printer.pos(template.Source)}}
 }
 
 //----------------------------------------------------------------
@@ -99,13 +139,13 @@ func (template *literalTemplateT) print(printer *templatePrinterT) NodeT {
 type referenceTemplateT struct {
 	binderIndex int
 	outputIndex int
-	source      token.Pos
+	source      templatePosT
 }
 
 type packageReferenceTemplateT struct {
 	packagePath string
 	name        string
-	source      token.Pos
+	source      templatePosT
 }
 
 func (maker *templateMakerT) reference(node *ReferenceNodeT) {
@@ -115,7 +155,7 @@ func (maker *templateMakerT) reference(node *ReferenceNodeT) {
 		maker.add(&packageReferenceTemplateT{
 			packagePath: packageName.PackagePath(),
 			name:        packageName.ObjectName(),
-			source:      node.source,
+			source:      maker.pos(node.source),
 		})
 		return
 	}
@@ -136,14 +176,14 @@ func (maker *templateMakerT) reference(node *ReferenceNodeT) {
 	maker.add(&referenceTemplateT{
 		binderIndex: binder.flag - 1,
 		outputIndex: outputIndex,
-		source:      node.source,
+		source:      maker.pos(node.source),
 	})
 }
 
 func (template *referenceTemplateT) print(printer *templatePrinterT) NodeT {
 	binder := printer.binders[template.binderIndex]
 	node := MakeReferenceNode(binder.Outputs[template.outputIndex])
-	node.source = template.source
+	node.source = printer.pos(template.source)
 	return node
 }
 
@@ -153,7 +193,7 @@ func (template *packageReferenceTemplateT) print(printer *templatePrinterT) Node
 		panic(fmt.Sprintf("no package variable %s.%s", template.packagePath, template.name))
 	}
 	node := MakeReferenceNode(vart)
-	node.source = template.source
+	node.source = printer.pos(template.source)
 	return node
 }
 
@@ -166,13 +206,16 @@ type callTemplateT struct {
 	outputs    []*varTemplateT
 	nextCount  int
 	name       string
-	source     token.Pos
+	source     templatePosT
 }
 
+// A variable, with a copy of its flags, which a back end may use to
+// keep information about it.
 type varTemplateT struct {
 	Name   string
 	Type   types.Type
-	Source token.Pos
+	Source templatePosT
+	Flags  map[string]any
 }
 
 func (maker *templateMakerT) call(call *CallNodeT) {
@@ -183,7 +226,8 @@ func (maker *templateMakerT) call(call *CallNodeT) {
 		varTemplates[i] = &varTemplateT{
 			Name:   output.Name,
 			Type:   output.Type,
-			Source: output.Source}
+			Source: maker.pos(output.Source),
+			Flags:  maps.Clone(output.Flags)}
 	}
 	template := &callTemplateT{
 		callType:   call.CallType,
@@ -192,7 +236,7 @@ func (maker *templateMakerT) call(call *CallNodeT) {
 		outputs:    varTemplates,
 		nextCount:  len(call.Next),
 		name:       call.Name,
-		source:     call.source,
+		source:     maker.pos(call.source),
 	}
 	maker.add(template)
 	for _, rawInput := range call.Inputs {
@@ -217,12 +261,13 @@ func (maker *templateMakerT) call(call *CallNodeT) {
 func (template *callTemplateT) print(printer *templatePrinterT) NodeT {
 	outputs := make([]*VariableT, len(template.outputs))
 	for i, output := range template.outputs {
-		outputs[i] = MakeVariable(output.Name, output.Type, output.Source)
+		outputs[i] = MakeVariable(output.Name, output.Type, printer.pos(output.Source))
+		maps.Copy(outputs[i].Flags, output.Flags)
 	}
 	call := MakeCall(LookupPrimop(template.primopName), outputs)
 	call.CallType = template.callType
 	call.Name = template.name
-	call.source = template.source
+	call.source = printer.pos(template.source)
 	call.Inputs = make([]NodeT, template.inputCount)
 	call.Next = make([]*CallNodeT, template.nextCount)
 	printer.binders = append(printer.binders, call)

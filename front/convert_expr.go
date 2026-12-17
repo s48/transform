@@ -21,17 +21,15 @@ import (
 // results, each with its parts.
 func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 	astNode = cleanExpr(astNode, env) // remove any parens or type parameters
+	// A constant, such as 5, a constant from another package, or 1<<63,
+	// is its value as go/types computed it, with the type go/types gave it.
+	typeAndValue := env.frontEnd.TypesInfo.Types[astNode]
+	if typeAndValue.IsValue() && typeAndValue.Value != nil {
+		return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, astNode.Pos(), calls)}
+	}
 	switch x := astNode.(type) {
 	case *ast.Ident:
 		return []valueT{cpsIdent(x, false, env, calls)}
-	case *ast.BasicLit:
-		// Integers, characters, and strings.  go/types has the value.
-		typeAndValue := env.frontEnd.TypesInfo.Types[x]
-		if typeAndValue.Value == nil {
-			panic(fmt.Sprintf("unrecognized BasicLit type %v '%s' at %s",
-				x.Kind, x.Value, source(x.Pos())))
-		}
-		return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, x.Pos(), calls)}
 	case *ast.CompositeLit:
 		return cpsCompositeLit(x, env, calls)
 	case *ast.UnaryExpr:
@@ -81,11 +79,6 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 	case *ast.FuncLit: // .Type *FuncType   .Body *BlockStmt
 		return []valueT{{CpsFunc("@", nil, x.Type, x.Body, env.frontEnd.TypesInfo.Types[x].Type, env)}}
 	case *ast.SelectorExpr:
-		// 'const' from another package
-		typeAndValue := env.frontEnd.TypesInfo.Types[x]
-		if typeAndValue.IsValue() && typeAndValue.Value != nil {
-			return []valueT{env.constantValue(typeAndValue.Value, typeAndValue.Type, x.Pos(), calls)}
-		}
 		if isQualifiedIdent(x, env) {
 			// A variable or function of another package.
 			return []valueT{cpsIdent(x.Sel, false, env, calls)}
@@ -454,6 +447,9 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 		primop = funRef.Variable.Flags["primop"]
 	}
 	inputs := flatten(args)
+	if primop == nil && isVariadicCall(callExpr, env) {
+		panic("a call to a variadic function is not supported at " + source(callExpr.Lparen))
+	}
 	if primop != nil {
 		// nothing to do
 	} else if isMethodCall {
@@ -466,6 +462,15 @@ func cpsCallExpr(callExpr *ast.CallExpr, env *envT, calls *CallsT) []valueT {
 	calls.AddCall(primop.(PrimopT), resultVars, inputs)
 	calls.SetLastSource(callExpr.Lparen)
 	return results
+}
+
+// Whether 'callExpr' calls a variadic function or method with separate
+// arguments for the variadic parameter, which is not supported, as they
+// are not put in a slice.  A call f(..., s...) passes the slice 's'
+// itself, as any other argument is passed.
+func isVariadicCall(callExpr *ast.CallExpr, env *envT) bool {
+	signature, isSignature := env.frontEnd.TypesInfo.Types[callExpr.Fun].Type.Underlying().(*types.Signature)
+	return isSignature && signature.Variadic() && !callExpr.Ellipsis.IsValid()
 }
 
 // T(x), converting x to type T.  Conversions between integer types use
