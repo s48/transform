@@ -12,6 +12,11 @@
 // The calls changed are marked, and the regular simplifier is then run
 // again to clean up.  This repeats until the pass changes nothing.
 //
+// The context is purely lexical.  The facts are about variables, which
+// are bound only once, so a fact holds wherever its variables are in
+// scope.  Lambdas, procedure lambdas included, therefore get the
+// context of the call they are an input to.
+//
 // As with the regular simplifier, each primop controls its own descent.
 // Primops with nothing to do in a context use the default, which walks
 // the call's lambda inputs and next calls in the same context.

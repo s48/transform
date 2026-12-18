@@ -25,9 +25,14 @@ type PrimopT interface {
 //     for example at the sources of its inputs.
 //   - MarkChanged must be called on any call that is modified,
 //     either this call itself or any calls below it.
-//   - If it makes no changes it must call SimplifyNext(call).
-// Primops that do not have any specific optimizations should have
-// a simplifier that just calls DefaultSimplify(call).
+//   - It must not undo any other transformation, as simplification
+//     would then not terminate.
+//   - If it makes no changes it must simplify the call's next calls
+//     and those of its inputs that are lambdas, as DefaultSimplify(call)
+//     does.
+// Primops that do not have any specific optimizations need not
+// implement this; DefaultSimplify is used for them.  How the
+// simplifier works is described at the top of simplify.go.
 
 type SimplifierT interface {
 	Simplify(call *CallNodeT)

@@ -13,6 +13,67 @@ import (
 	"slices"
 )
 
+// The simplifier applies local optimizing transformations to the node
+// tree until none apply.  A primop's simplifier is responsible for
+// simplifying the call's next calls and those of its inputs that are
+// lambdas.  If what it does depends on how the call's outputs are
+// used, as with makeCell, it simplifies the next calls first.  If not,
+// it can simplify the next calls afterwards, which is more efficient.
+//
+// Every node has a simplified flag.  The invariant is that if a node
+// is flagged as simplified then so are all of its descendents.  Any
+// change to a call must be followed by MarkChanged, which clears the
+// flags of the call and of its ancestors, stopping at the first one
+// that is already clear (by the invariant, those above it are clear
+// too).
+//
+// simplifyInputs and SimplifyNext do the walk down the tree.  For each
+// child that is not flagged they set the flag and then simplify the
+// child.  If that changes the child or anything below it, MarkChanged
+// clears the flag again and the child is simplified again, until it
+// no longer changes.  A subtree that has not changed since it was
+// simplified is never revisited.  SimplifyNext also removes a next
+// call that has no side effects and whose outputs are unused.
+//
+// A call is simplified by simplifyCall.  Pattern rules (see pattern.go)
+// that involve only the call itself are tried first.  If none applies,
+// the call's primop simplifies it, if it implements SimplifierT (see
+// primop.go for the constraints a simplifier must obey), and otherwise
+// DefaultSimplify does.  Rules that match through the uses of the
+// call's outputs are tried after that, once the code below has been
+// simplified.
+//
+// Because MarkChanged clears only the flags of the changed call and
+// its ancestors, a simplifier is run again when the code below it
+// changes, but not when the code above it changes.  A simplifier can
+// therefore look at and change only the code below it: its inputs,
+// its next calls, and the uses of its outputs, never the binders of
+// its inputs.  A rewrite that involves several calls is done by the
+// highest of them.
+//
+// Simplification terminates because no transformation undoes another.
+// It is not because the tree gets smaller: a simplifier can make it
+// larger, as a let does when it duplicates a procedure and inlines it.
+// If makeCell's simplifier changed a call that used the cell as an
+// input, and that call's primop then undid the change, simplification
+// would not terminate.
+//
+// Transformations that need non-local information are separate passes
+// that analyze the tree, make their changes, calling MarkChanged as
+// usual, and then run the simplifier again.  Resimplifying from the
+// root of each package-level procedure is enough, as only the changed
+// paths are revisited.  A pass can tell whether it changed anything by
+// checking whether the root's next call is still flagged as simplified.
+// front.SimplifyTopLevel runs the simplifier on a package-level
+// procedure followed by these passes: SimplifyCells (ssa.go),
+// SimplifyWithContext (context.go), RemoveUnusedInputs (below), and
+// RemoveFreshCopies (fresh_copy.go).
+//
+// Simplified code has the properties listed in the description of the
+// node tree at the top of node.go.
+
+//----------------------------------------------------------------
+
 // The pattern rules (see pattern.go) are tried first, except for those
 // that look at the uses of the call's output, which wait until the code
 // below the call has been simplified.

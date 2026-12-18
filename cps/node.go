@@ -13,55 +13,55 @@ import (
 	"github.com/s48/transform/util"
 )
 
-// The CPS intermediate language has three types of nodes,
-// call nodes, reference nodes, and literal nodes.
+// The CPS intermediate language has three types of nodes: call
+// nodes, reference nodes, and literal nodes.
 //
 // Call nodes represent a call to some primitive operation.  A call
 // node has five main elements:
 //   - type: one of CallExit, JumpLambda, ProcLambda
 //   - primop: the primitive operator being called
-//   - inputs: a slice of nodes that are the arguments
-//             to the primop.
-//   - outputs: these are variables that will be bound
-//              to the results of the call.
-//   - next: zero or more call nodes that represent the
-//           following call to execute.
+//   - inputs: a slice of nodes that are the arguments to the primop
+//   - outputs: variables that will be bound to the results of the call
+//   - next: zero or more call nodes that represent the following
+//     call to execute
 // The three types of calls are:
-//   - CallExit: a calls that is a 'next' value for another call
-//   - JumpLambda: a call that represents the target of one
-//      or more jump calls, always an input to a Let or Letrec call.
-//   - ProcLamba: a call that represents a procedure, always
-//      an input to some call, except for the root of the node tree.
+//   - CallExit: a call that is a 'next' value of another call.
+//   - JumpLambda: a label that takes arguments.
+//   - ProcLambda: a procedure.
+// Lambdas (JumpLambdas and ProcLambdas) have no inputs and one next
+// call.  Their outputs are their parameters.
 //
-// Most calls have one next call.  Calls with no next call
-// represent either a return from a procedure or a jump to
-// a call bound to a variable.  A call with two (or more,
-// but so far it is only two) next calls is a conditional,
-// These represent conditional jump instructions.
+// Most calls have one next call.  Calls with no next call transfer
+// control elsewhere: they are jumps and returns.  A call with two
+// (or more, but so far it is only two) next calls is a conditional.
 //
 // There are three types of input nodes:
-//  - Literal nodes: these represent constants such as integers.
+//  - Literal nodes: constants such as integers.  Every literal has a
+//    type.
 //  - Reference nodes: references to variables.
-//  - Lambda nodes: these are call nodes that represent
-//    procedures and jump targets.  These are only found
-//    as inputs to Let and Letrec primop calls, which
-//    bind them to variables.
+//  - Lambda nodes: JumpLambda and ProcLambda call nodes.
+// Thus all of the interior nodes in the node tree are calls, and all
+// of the leaves are literals and references.
 //
 // Nodes and variables are connected in the following ways:
-//  - All nodes (except the root ProcLambda) have a parent call node,
-//  to which they are either an input or a next.  They also have their
-//  index within their parent's inputs, for all nodes except
-//  CallExits, or within their parent's exits, for CallExits.
-//  - Reference nodes have a pointer to the call node for which they
-//  are an output, refererred to as the variable's binder.
+//  - Every node except a root ProcLambda has a parent call node, to
+//  which it is either an input or a next, and its index within the
+//  parent's inputs or next calls.  Nodes are never shared; using a
+//  subtree in two places requires copying it.
+//  - Each variable is an output of exactly one call node, its binder.
 //  - Variables have a slice containing the reference nodes that refer
 //  to them.
-//  - Variables are always in scope, in the follwing sense: going up
+//  - Variables are always in scope, in the following sense: going up
 //  parent pointers from a reference node will eventually lead to the
 //  referred-to variable's binder.
+//  - Package-level variables are the exception to the last two: they
+//  have no binder and can be referenced from anywhere.  Each
+//  package-level procedure is a separate tree whose root is its
+//  ProcLambda, and the trees refer to one another only through
+//  package-level variables.
 //
-// There are several disinguished primops that are used for
-// control flow:
+// There are several distinguished primops that are used for control
+// flow:
 //
 //  - Let and Letrec bind variables to values.  Each has the same
 //  number of inputs as outputs and binds the inputs to the outputs.
@@ -69,55 +69,69 @@ import (
 //  Letrec the inputs are always lambda nodes and can refer to
 //  Letrec's outputs.  This allows for recursive calls.
 //
-//  - JumpLambdas are only found as inputs to Let and Letrec and the
-//  variables they are bound to are only found as the first input to a
-//  Jump primop.  The variables act as jump labels: the Jump primop
-//  has no next calls and instead transfers control to the the
-//  JumpLambda.  The other inputs to the JUMP are bound to the inputs
-//  of the JumpLambda (this is equivalent to the Phi functions in
-//  Static Single Assignment).
+//  - Each transfer of control (ProcCall, Jump, and Return) has an
+//  additional first input, which is the place to transfer control
+//  to.  The remaining inputs are bound to that place's parameters.
 //
 //  - ProcLambdas are first-class values and can be passed as
 //  arguments, stored in memory, etc.  A ProcLambda is called using
-//  the ProcCall primop.  Unlike JumpLambdas, it is not always
-//  possible to identify which ProcLambda will be invoked by a
-//  particular ProcCall.
+//  the ProcCall primop, whose first input is the procedure.  It is
+//  not always possible to identify which ProcLambda will be invoked
+//  by a particular ProcCall.  A ProcCall always has one next call,
+//  to which the procedure returns; there are no tail calls.  Other
+//  primops that call procedures (see CallPrimopT) can have
+//  compile-time inputs between the procedure and its arguments.
 //
-//  - The first output of a ProcLamba is its continuation variable and
-//  will be bound to the return point of the call, meaning the next
-//  field of the ProcCall where the ProcLambda was called.  Returning
-//  is done by a call to the Return primop, which takes as its first
-//  input a reference to the enclosing ProcLambda's continuation
-//  variable.  Any additional inputs to the Return are bound to the
-//  outputs of the ProcCall.
+//  - The first output of a ProcLambda is its continuation variable
+//  and will be bound to the return point of the call, meaning the
+//  next call of the ProcCall that called the ProcLambda.  Its other
+//  outputs are bound to the ProcCall's arguments.  Returning is done
+//  by a call to the Return primop, whose first input is the
+//  continuation variable.  Any additional inputs to the Return are
+//  bound to the outputs of the ProcCall.  The continuation variable
+//  can only be referenced within its ProcLambda, and then only as the
+//  first input to a Return.
+//
+//  - JumpLambdas are labels that take arguments.  Each is local to
+//  one ProcLambda: it is bound by a Let or Letrec within that
+//  ProcLambda, and its variable can only be referenced within that
+//  ProcLambda, and then only as the first input to a Jump.  A Jump
+//  has no next calls and instead transfers control to the JumpLambda.
+//  The other inputs to the Jump are bound to the outputs of the
+//  JumpLambda; this is the equivalent of Static Single Assignment's
+//  phi functions.
 //
 //  - Conditionals are primops that have two next calls.  For example,
 //  the IfLt primop has two inputs, no outputs, and two next calls.
-//  If the first input is less then the second then control transfers
+//  If the first input is less than the second then control transfers
 //  to the first next call, otherwise to the second.
 //
-// A basic block begins with a JumpLamba, ProcLamba, or a next call to
-// a conditional (a call with two or more next calls).  The basic block
-// then contains a series of calls with one next call each and ends
-// with a call with no next calls (Jump or Return) or a conditional.
-// The control flow graph can then be constructed by adding edges from
-// Jump calls to the JumpLambdas that they transfer control to.  These
-// are always known because variables bound to JumpLambdas can only be
-// referenced as the first input to a Jump.
+// All of the above holds for the general form of the node tree.  The
+// simplifier produces trees that have these additional properties:
+//  - The inputs to Let are all lambda nodes.
+//  - No lambda is called directly: the first input to every ProcCall,
+//  Jump, and Return is a reference to a variable.
+// Lambdas are thus bound by Let and Letrec, except for ProcLambdas
+// that are used as values in other ways, such as being passed as
+// arguments.  Passes generally start with simplified code, do some
+// analysis followed by transformations, and then resimplify.
+//
+// A basic block begins with a JumpLambda, a ProcLambda, or a next
+// call of a conditional.  The basic block then contains a series of
+// calls with one next call each and ends with a call with no next
+// calls (Jump or Return) or a conditional.  The control flow graph of
+// a ProcLambda can then be constructed by adding edges from Jump
+// calls to the JumpLambdas that they transfer control to.  In
+// simplified code these are always known, because the first input to
+// a Jump is a variable bound to a JumpLambda in the same ProcLambda.
+
+//----------------------------------------------------------------
 
 // Wart: We need an interface to replace Go's tokens for source data.
 // token.FileSet is not an interface so we can't create our own.
 var TheFileSet *token.FileSet
 
 //----------------------------------------------------------------
-// A call node represents both a call to some primitive operation and
-// that call's continuation.  Thus they have both inputs, which are nodes,
-// and outputs, which are the continuation's variables.
-//
-// Non-continuation lambdas are represented using call nodes that have
-// no inputs, just bound output variables.  This is a little confusing
-// but has the advantage that all interior nodes in the node tree are
-// calls, and all the leaves are literals and references.
 
 type NodeTypeT int
 
