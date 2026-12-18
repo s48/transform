@@ -413,6 +413,13 @@ type PackageNameT interface {
 	ObjectName() string
 }
 
+// A package-level procedure: its variable, which has PackageFlag, and
+// the lambda that is the variable's value.
+type PackageProcT struct {
+	Var *VariableT
+	Val *CallNodeT
+}
+
 func (vart *VariableT) HasFlag(flag string) bool {
 	_, found := vart.Flags[flag]
 	return found

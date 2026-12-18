@@ -505,10 +505,9 @@ func (frontEnd *FrontEndT) InitProc() *VariableT {
 // name, whose code the back end makes (see ForwarderT).
 func (frontEnd *FrontEndT) ConvertFuncs(
 	debug bool,
-) ([]*VariableT, []*CallNodeT, []*VariableT) {
+) ([]PackageProcT, []*VariableT) {
 	env := MakeEnv(frontEnd)
-	vars := []*VariableT{}
-	vals := []*CallNodeT{}
+	procs := []PackageProcT{}
 	converted := NewSet[*VariableT]()
 	addFunc := func(vart *VariableT, val *CallNodeT) {
 		if debug {
@@ -516,8 +515,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			PpCps(val)
 		}
 		converted.Add(vart)
-		Push(&vars, vart)
-		Push(&vals, val)
+		Push(&procs, PackageProcT{vart, val})
 	}
 	convertFunc := func(vart *VariableT) {
 		binding := PackageBinding(vart)
@@ -536,7 +534,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			break
 		}
 	}
-	if entryName != "" && len(vars) == 0 {
+	if entryName != "" && len(procs) == 0 {
 		panic(fmt.Sprintf("entry point '%s' not found", entryName))
 	}
 	initProc, initVal := frontEnd.makeInitProc(env)
@@ -556,7 +554,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 	for _, name := range slices.Sorted(maps.Keys(env.forwarders)) {
 		Push(&forwarders, env.forwarders[name])
 	}
-	return vars, vals, forwarders
+	return procs, forwarders
 }
 
 // Convert a FuncDecl into CPS.

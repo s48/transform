@@ -103,18 +103,17 @@ type escapeAnalysisT struct {
 // Sets NoEscapeFlag on the outputs of the calls to 'new' in the package
 // procedures 'procs', and in the procedures nested in them, whose
 // objects can be in their procedures' frames, and EscapingParamsFlag on
-// 'vars', the procedures' variables.  If 'debug' is true it prints what
-// it finds.
-func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
+// the variables of 'procs'.  If 'debug' is true it prints what it finds.
+func FindEscapes(procs []cps.PackageProcT, debug bool) {
 	analysis := &escapeAnalysisT{
 		procs:      map[*cps.VariableT]*cps.CallNodeT{},
 		newObjects: map[*cps.VariableT]*valueLinkT{},
 		params:     map[*cps.VariableT]*valueLinkT{},
 		reasons:    map[*valueLinkT]string{},
 	}
-	for i, vart := range vars {
-		analysis.procs[vart] = procs[i]
-		procs[i].SetFlag(1)
+	for _, proc := range procs {
+		analysis.procs[proc.Var] = proc.Val
+		proc.Val.SetFlag(1)
 	}
 	for lambda := range cps.Lambdas {
 		if lambda.CallType == cps.ProcLambda {
@@ -144,7 +143,7 @@ func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
 				find(next)
 			}
 		}
-		find(proc)
+		find(proc.Val)
 	}
 	for _, link := range analysis.objects {
 		analysis.checkReferences(link.source.Outputs[0], link, procOf(link.source))
@@ -152,7 +151,7 @@ func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
 	// All of the parameters are checked, as other packages may call the
 	// procedures.
 	for _, proc := range procs {
-		for _, param := range proc.Outputs[1:] {
+		for _, param := range proc.Val.Outputs[1:] {
 			if mayHoldAddress(param.Type) {
 				analysis.paramLink(param)
 			}
@@ -169,16 +168,17 @@ func FindEscapes(vars []*cps.VariableT, procs []*cps.CallNodeT, debug bool) {
 			link.source.Outputs[0].Flags[NoEscapeFlag] = true
 		}
 	}
-	for i, proc := range procs {
-		escaping := make([]bool, len(proc.Outputs)-1)
-		for j, param := range proc.Outputs[1:] {
+	for _, proc := range procs {
+		params := proc.Val.Outputs[1:]
+		escaping := make([]bool, len(params))
+		for i, param := range params {
 			link := analysis.params[param]
-			escaping[j] = link != nil && !isSafe(link)
+			escaping[i] = link != nil && !isSafe(link)
 		}
-		vars[i].Flags[EscapingParamsFlag] = escaping
+		proc.Var.Flags[EscapingParamsFlag] = escaping
 	}
 	if debug {
-		analysis.print(vars, procs)
+		analysis.print(procs)
 	}
 	for _, proc := range analysis.procs {
 		proc.SetFlag(0)
@@ -354,10 +354,10 @@ func procOf(call *cps.CallNodeT) *cps.CallNodeT {
 // Prints, for each package procedure, and each known procedure nested in
 // it, its parameters that values are passed to, and the objects made in
 // it, and whether each escapes.
-func (analysis *escapeAnalysisT) print(vars []*cps.VariableT, procs []*cps.CallNodeT) {
-	for i, proc := range procs {
-		analysis.printProc(vars[i].Name, proc)
-		analysis.printNested(proc)
+func (analysis *escapeAnalysisT) print(procs []cps.PackageProcT) {
+	for _, proc := range procs {
+		analysis.printProc(proc.Var.Name, proc.Val)
+		analysis.printNested(proc.Val)
 	}
 }
 

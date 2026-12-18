@@ -68,27 +68,28 @@ func WalkCalls(call *CallNodeT, visit func(call *CallNodeT)) {
 	}
 }
 
-// The package procedures 'vars', whose values are 'vals', in an order
-// in which each comes after those it refers to, as far as recursion
-// allows, and the ones that are recursive, that refer to themselves
-// either directly or through others of 'vars'.
-func InlineOrder(vars []*VariableT, vals []*CallNodeT) ([]int, util.SetT[*VariableT]) {
-	index := map[*VariableT]int{}
-	for i, vart := range vars {
-		index[vart] = i
+// The package procedures 'procs' in an order in which each comes after
+// those it refers to.  The recursive ones, those that refer to themselves
+// either directly or through others of 'procs', are left out.
+func InlineOrder(procs []PackageProcT) []PackageProcT {
+	vars := make([]*VariableT, len(procs))
+	procOf := map[*VariableT]PackageProcT{}
+	for i, proc := range procs {
+		vars[i] = proc.Var
+		procOf[proc.Var] = proc
 	}
 	// The procedures each one refers to.
 	refersTo := map[*VariableT]util.SetT[*VariableT]{}
-	for i, val := range vals {
-		valueVar := vars[i]
-		refersTo[valueVar] = util.NewSet[*VariableT]()
-		WalkCalls(val, func(call *CallNodeT) {
+	for _, proc := range procs {
+		refs := util.NewSet[*VariableT]()
+		refersTo[proc.Var] = refs
+		WalkCalls(proc.Val, func(call *CallNodeT) {
 			for _, input := range call.Inputs {
 				if IsReferenceNode(input) {
 					vart := input.(*ReferenceNodeT).Variable
-					_, found := index[vart]
+					_, found := procOf[vart]
 					if found {
-						refersTo[valueVar].Add(vart)
+						refs.Add(vart)
 					}
 				}
 			}
@@ -102,15 +103,12 @@ func InlineOrder(vars []*VariableT, vals []*CallNodeT) ([]int, util.SetT[*Variab
 			SortVariables(vars)
 			return vars
 		})
-	order := []int{}
-	recursive := util.NewSet[*VariableT]()
+	order := []PackageProcT{}
 	for _, component := range slices.Backward(components) {
-		for _, vart := range component {
-			order = append(order, index[vart])
-			if 1 < len(component) || refersTo[vart].Contains(vart) {
-				recursive.Add(vart)
-			}
+		vart := component[0]
+		if len(component) == 1 && !refersTo[vart].Contains(vart) {
+			order = append(order, procOf[vart])
 		}
 	}
-	return order, recursive
+	return order
 }
