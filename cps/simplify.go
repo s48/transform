@@ -11,6 +11,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/s48/transform/util"
 )
 
 // The simplifier applies local optimizing transformations to the node
@@ -268,7 +270,8 @@ func SimplifyMethodValue(call *CallNodeT) {
 }
 
 // Remove values whose vars are not referenced and substitute
-// those that have only one reference.
+// those that have only one reference, and then split what is left
+// (see splitLetrec).
 
 func SimplifyLetrec(call *CallNodeT) {
 	simplifyInputs(call)
@@ -290,6 +293,8 @@ func SimplifyLetrec(call *CallNodeT) {
 	call.SetFlag(0)
 	if len(call.Outputs) == 0 {
 		RemoveCall(call)
+	} else {
+		splitLetrec(call)
 	}
 }
 
@@ -303,7 +308,7 @@ func substituteLetrec(vart *VariableT, val *CallNodeT) bool {
 		val.SetFlag(0)
 		DetachInput(val)
 		if caller == val {
-			Erase(DetachInput(val)) // only called by itself
+			Erase(val) // only called by itself
 		} else {
 			ReplaceInput(vart.Refs[0], val)
 		}
@@ -314,6 +319,106 @@ func substituteLetrec(vart *VariableT, val *CallNodeT) bool {
 		return true
 	}
 	return false
+}
+
+// Splits 'call', a letrec, into the strongly connected components of
+// its lambdas, where one lambda is connected to another if it refers to
+// the other's variable.  Each component is bound by a letrec if it is
+// recursive and by a let if not, which is put where it is in scope at
+// all of the references to the component's variables from outside its
+// own lambdas, and no higher.  A component with no such references is
+// never called, and is removed.  The components are done with each
+// before those that it refers to, so that the references to a
+// component's variables are all in their final places, or removed, when
+// it is done.  A single component that is recursive and referred to from
+// outside is left in 'call'.
+func splitLetrec(call *CallNodeT) {
+	refersTo, referrers := letrecReferences(call)
+	components := util.StronglyConnectedComponents(
+		call.Outputs,
+		func(vart *VariableT) []*VariableT { return refersTo[vart] },
+	)
+	recursive := func(component []*VariableT) bool {
+		return 1 < len(component) || slices.Contains(refersTo[component[0]], component[0])
+	}
+	outsideRefs := func(component []*VariableT) []NodeT {
+		refs := []NodeT{}
+		for _, vart := range component {
+			for _, ref := range vart.Refs {
+				if !slices.Contains(component, referrers[ref]) {
+					refs = append(refs, ref)
+				}
+			}
+		}
+		return refs
+	}
+	if len(components) == 1 && recursive(components[0]) && 0 < len(outsideRefs(components[0])) {
+		return
+	}
+	for _, component := range components {
+		refs := outsideRefs(component)
+		lambdas := make([]NodeT, len(component))
+		for i, vart := range component {
+			lambdas[i] = call.Inputs[slices.Index(call.Outputs, vart)]
+			unbindLambda(lambdas[i].(*CallNodeT))
+		}
+		if len(refs) == 0 {
+			EraseAll(lambdas)
+			for _, vart := range component {
+				EraseVariable(vart)
+			}
+			continue
+		}
+		primop := "let"
+		if recursive(component) {
+			primop = "letrec"
+		}
+		place := bindingPlace(leastCommonAncestor(refs))
+		InsertCallParent(place, MakeCall(LookupPrimop(primop), component, lambdas...))
+	}
+	RemoveCall(call)
+}
+
+// For each variable bound by 'call', a letrec, the variables whose
+// lambdas refer to it, and for each reference to one of the variables,
+// the variable whose lambda it is in, if any.  A reference stays in the
+// same lambda when the lambda is moved.
+func letrecReferences(call *CallNodeT) (map[*VariableT][]*VariableT, map[NodeT]*VariableT) {
+	lambdaVars := map[NodeT]*VariableT{}
+	for i, vart := range call.Outputs {
+		lambdaVars[call.Inputs[i]] = vart
+		call.Inputs[i].SetFlag(1)
+	}
+	refersTo := map[*VariableT][]*VariableT{}
+	referrers := map[NodeT]*VariableT{}
+	for _, vart := range call.Outputs {
+		for _, ref := range vart.Refs {
+			referrer := lambdaVars[MarkedAncestor(ref)]
+			referrers[ref] = referrer
+			if referrer != nil && !slices.Contains(refersTo[referrer], vart) {
+				refersTo[referrer] = append(refersTo[referrer], vart)
+			}
+		}
+	}
+	for _, input := range call.Inputs {
+		input.SetFlag(0)
+	}
+	return refersTo, referrers
+}
+
+// The call that a binding is put just above to be in scope at 'node' and
+// no higher than it needs to be.  If 'node' is a lambda the binding goes
+// at the start of its body.
+func bindingPlace(node NodeT) *CallNodeT {
+	for {
+		call, isCall := node.(*CallNodeT)
+		if isCall && call.IsLambda() {
+			return call.Next[0]
+		} else if isCall {
+			return call
+		}
+		node = node.Parent()
+	}
 }
 
 //----------------------------------------------------------------
