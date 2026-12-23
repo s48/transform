@@ -199,25 +199,13 @@ func cpsCompositeLit(x *ast.CompositeLit, env *envT, calls *CallsT) []valueT {
 // literal being made.
 func cpsLiteralElements(x *ast.CompositeLit, path []int64, inputs *[]NodeT, env *envT, calls *CallsT) {
 	intType := types.Typ[types.Int]
-	structType, isStruct := env.frontEnd.TypesInfo.Types[x].Type.Underlying().(*types.Struct)
-	index := int64(0)
-	for _, elt := range x.Elts {
-		keyValue, isKeyed := elt.(*ast.KeyValueExpr)
-		if isKeyed {
-			elt = keyValue.Value
-			if isStruct {
-				index = structFieldIndex(structType, keyValue.Key.(*ast.Ident).Name)
-			} else {
-				key := env.frontEnd.TypesInfo.Types[keyValue.Key].Value
-				index, _ = constant.Int64Val(constant.ToInt(key))
-			}
-		}
-		eltPath := append(slices.Clone(path), index)
-		nested, isNested := ast.Unparen(elt).(*ast.CompositeLit)
+	for _, elt := range literalElts(x, env.frontEnd.TypesInfo) {
+		eltPath := append(slices.Clone(path), elt.index)
+		nested, isNested := ast.Unparen(elt.value).(*ast.CompositeLit)
 		if isNested && isStoredInPlace(env.frontEnd.TypesInfo.Types[nested].Type) {
 			cpsLiteralElements(nested, eltPath, inputs, env, calls)
 		} else {
-			value := cpsArguments([]ast.Expr{elt}, env, calls)[0]
+			value := cpsArguments([]ast.Expr{elt.value}, env, calls)[0]
 			for part, node := range value {
 				partPath := eltPath
 				if len(value) != 1 {
@@ -230,8 +218,39 @@ func cpsLiteralElements(x *ast.CompositeLit, path []int64, inputs *[]NodeT, env 
 				Push(inputs, node)
 			}
 		}
+	}
+}
+
+// An element of a composite literal and its index: the index of its
+// field in a struct, or its index in an array or slice.
+type literalEltT struct {
+	index int64
+	value ast.Expr
+}
+
+// The elements of the composite literal 'x' and their indexes.  A key
+// is a field name for a struct and a constant index for an array or
+// slice.  An element without a key goes in the position after the
+// previous one, or in the first one.
+func literalElts(x *ast.CompositeLit, info *types.Info) []literalEltT {
+	structType, isStruct := info.Types[x].Type.Underlying().(*types.Struct)
+	elts := make([]literalEltT, len(x.Elts))
+	index := int64(0)
+	for i, elt := range x.Elts {
+		keyValue, isKeyed := elt.(*ast.KeyValueExpr)
+		if isKeyed {
+			elt = keyValue.Value
+			if isStruct {
+				index = structFieldIndex(structType, keyValue.Key.(*ast.Ident).Name)
+			} else {
+				key := info.Types[keyValue.Key].Value
+				index, _ = constant.Int64Val(constant.ToInt(key))
+			}
+		}
+		elts[i] = literalEltT{index, elt}
 		index += 1
 	}
+	return elts
 }
 
 // Arrays and structs are stored in place.  A slice's elements are in a

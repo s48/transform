@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -363,7 +364,12 @@ func (frontEnd *FrontEndT) processVarDecl(decl *ast.GenDecl, isImported bool) {
 			if value != nil {
 				typeAndValue := frontEnd.TypesInfo.Types[value]
 				if typeAndValue.Value != nil {
-					packageVar.Value = MakeLiteral(typeAndValue.Value, vart.Type)
+					packageVar.Value = typeAndValue.Value
+				} else {
+					elements, isStatic := frontEnd.staticLiteral(value)
+					if isStatic {
+						packageVar.Elements = elements
+					}
 				}
 			}
 			frontEnd.PackageVars = append(frontEnd.PackageVars, packageVar)
@@ -378,18 +384,28 @@ func (frontEnd *FrontEndT) processVarDecl(decl *ast.GenDecl, isImported bool) {
 // PointerLhsT).  The variable 'x' itself has the variable's Go type, and
 // is only an input to packageAddress.
 //
-// A variable whose initializer is a constant, or nil, or that has none,
+// A variable whose initializer is a constant, or nil, or a composite
+// literal of integer constants (see staticLiteral), or that has none,
 // starts with that value in its static location.  The others are
 // initialized by the package initialization procedure, '(init)', in the
 // order that go/types gives, which then calls the package's 'init'
 // functions.
 //
-// A package variable and the value it starts with: a literal, or nil
-// for zero.
+// A package variable and the value it starts with: a constant, or the
+// constants in a composite literal, or neither for zero.
 
 type PackageVarT struct {
-	Var   *VariableT
-	Value *LiteralNodeT
+	Var      *VariableT
+	Value    constant.Value
+	Elements []LiteralElementT
+}
+
+// A constant in a composite literal and where it goes: the index of its
+// element or field in the literal, then in that, and so on, as for
+// makeLiteral.  The back end lays out the bytes.
+type LiteralElementT struct {
+	Path  []int
+	Value constant.Value
 }
 
 func (frontEnd *FrontEndT) bindPackageIdent(ident *ast.Ident) *VariableT {

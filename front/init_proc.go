@@ -4,7 +4,9 @@
 package front
 
 import (
+	"go/ast"
 	"go/types"
+	"slices"
 
 	. "github.com/s48/transform/cps"
 )
@@ -65,11 +67,60 @@ func (frontEnd *FrontEndT) makeInitProc(env *envT) (*VariableT, *CallNodeT) {
 }
 
 // Whether the initializer 'init' is done statically, as its one
-// variable's value is a constant or nil.
+// variable's value is a constant, nil, or a composite literal of
+// integer constants.
 func (frontEnd *FrontEndT) isStaticInit(init *types.Initializer) bool {
+	// Several variables share an initializer only when it is a
+	// multi-valued expression, such as a call, which is never static.
 	if len(init.Lhs) != 1 {
 		return false
 	}
 	typeAndValue := frontEnd.TypesInfo.Types[init.Rhs]
-	return typeAndValue.Value != nil || typeAndValue.IsNil()
+	if typeAndValue.Value != nil || typeAndValue.IsNil() {
+		return true
+	}
+	_, isStatic := frontEnd.staticLiteral(init.Rhs)
+	return isStatic
+}
+
+// The constants in 'x', and whether it is a composite literal that can
+// be static data: an array or struct whose elements are all integer
+// constants or such literals.  Elements that are not given are zero, and
+// so a literal with none has no constants.
+func (frontEnd *FrontEndT) staticLiteral(x ast.Expr) ([]LiteralElementT, bool) {
+	literal, isLiteral := ast.Unparen(x).(*ast.CompositeLit)
+	if !isLiteral || !isStoredInPlace(frontEnd.TypesInfo.Types[literal].Type) {
+		return nil, false
+	}
+	elements := []LiteralElementT{}
+	isStatic := frontEnd.addStaticElements(literal, []int{}, &elements)
+	return elements, isStatic
+}
+
+// Adds the constants in 'x', which is at 'path' in the literal, to
+// 'elements', and returns whether all of its elements are integer
+// constants or literals that can be static.
+func (frontEnd *FrontEndT) addStaticElements(
+	x *ast.CompositeLit,
+	path []int,
+	elements *[]LiteralElementT,
+) bool {
+	for _, elt := range literalElts(x, frontEnd.TypesInfo) {
+		eltPath := append(slices.Clone(path), int(elt.index))
+		nested, isNested := ast.Unparen(elt.value).(*ast.CompositeLit)
+		if isNested {
+			if !(isStoredInPlace(frontEnd.TypesInfo.Types[nested].Type) &&
+				frontEnd.addStaticElements(nested, eltPath, elements)) {
+				return false
+			}
+		} else {
+			typeAndValue := frontEnd.TypesInfo.Types[elt.value]
+			basic, isBasic := typeAndValue.Type.Underlying().(*types.Basic)
+			if typeAndValue.Value == nil || !isBasic || basic.Info()&types.IsInteger == 0 {
+				return false
+			}
+			Push(elements, LiteralElementT{eltPath, typeAndValue.Value})
+		}
+	}
+	return true
 }
