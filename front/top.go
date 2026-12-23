@@ -573,6 +573,7 @@ func (frontEnd *FrontEndT) convertFunc(funcDecl *ast.FuncDecl, env *envT) *CallN
 	env.findNilTypes(funcDecl)
 	env.findAddressTaken(funcDecl)
 	val := CpsFunc(name, funcDecl.Recv, funcDecl.Type, funcDecl.Body, funcType, env)
+	SetLambdaScopes(val)
 	CheckNode(val)
 	return val
 }

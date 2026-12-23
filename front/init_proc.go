@@ -59,6 +59,7 @@ func (frontEnd *FrontEndT) makeInitProc(env *envT) (*VariableT, *CallNodeT) {
 	calls.BuildFinalCall("return", 0, contVar)
 	env.currentBlock.Pop()
 	calls.AddFirst(lambda)
+	SetLambdaScopes(lambda)
 	CheckNode(lambda)
 	return vart, lambda
 }

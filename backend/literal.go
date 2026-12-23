@@ -21,27 +21,14 @@ func MakeVarsForLiterals(procs []*cps.CallNodeT) {
 	lambdas := []*cps.CallNodeT{}
 	for _, proc := range procs {
 		cps.Push(&lambdas, proc)
-		findJumpLambdas(proc, &lambdas)
+		for lambda := range proc.Lambda.JumpLambdas.All() {
+			cps.Push(&lambdas, lambda)
+		}
 	}
 	// Sort to get deterministic behavior.
 	slices.SortFunc(lambdas, func(x, y *cps.CallNodeT) int { return x.Id - y.Id })
 	for _, lambda := range lambdas {
 		varsForLiterals(lambda, map[string]*cps.VariableT{})
-	}
-}
-
-// Adds the jump lambdas in 'call' and the calls after it, other than
-// those in procedures.
-func findJumpLambdas(call *cps.CallNodeT, lambdas *[]*cps.CallNodeT) {
-	for _, input := range call.Inputs {
-		if cps.IsJumpLambdaNode(input) {
-			lambda := input.(*cps.CallNodeT)
-			cps.Push(lambdas, lambda)
-			findJumpLambdas(lambda, lambdas)
-		}
-	}
-	for _, next := range call.Next {
-		findJumpLambdas(next, lambdas)
 	}
 }
 

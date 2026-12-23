@@ -23,7 +23,12 @@ func ReplaceInput(oldNode NodeT, newNode NodeT) {
 	index := oldNode.Index()
 	parent := oldNode.Parent()
 	Erase(DetachInput(oldNode))
-	AttachInput(parent, index, newNode)
+	lambda, isLambda := newNode.(*CallNodeT)
+	if isLambda {
+		AttachLambda(parent, index, lambda)
+	} else {
+		AttachInput(parent, index, newNode)
+	}
 	MarkChanged(parent)
 }
 
@@ -288,9 +293,15 @@ func Substitute(vart *VariableT, val NodeT, detachVal bool) {
 // Variables which have been copied have the copy in their `copy` field.
 
 func CopyNodeTree(rawNode NodeT) NodeT {
+	return copyNodeTree(rawNode, nil)
+}
+
+// 'proc' is the copy of the proc lambda that 'rawNode' is in, if that is
+// being copied too.
+func copyNodeTree(rawNode NodeT, proc *CallNodeT) NodeT {
 	switch node := rawNode.(type) {
 	case *CallNodeT:
-		return copyCall(node)
+		return copyCall(node, proc)
 	case *LiteralNodeT:
 		return CopyLiteralNode(node)
 	case *ReferenceNodeT:
@@ -307,8 +318,11 @@ func CopyNodeTree(rawNode NodeT) NodeT {
 }
 
 // The outputs' copies are put in their VARIABLE-FLAG while call is being copied.
+// A copy of a lambda is put in 'proc', the copy of the proc lambda that
+// 'node' is in, if that is being copied too, and otherwise in the proc
+// lambda that 'node' is in.
 
-func copyCall(node *CallNodeT) *CallNodeT {
+func copyCall(node *CallNodeT, proc *CallNodeT) *CallNodeT {
 	outputs := make([]*VariableT, len(node.Outputs))
 	for i, oldVar := range node.Outputs {
 		if oldVar != nil {
@@ -319,22 +333,30 @@ func copyCall(node *CallNodeT) *CallNodeT {
 	}
 	inputs := make([]NodeT, len(node.Inputs))
 	for i, input := range node.Inputs {
-		inputs[i] = CopyNodeTree(input)
+		inputs[i] = copyNodeTree(input, proc)
 	}
 	newNode := MakeCall(node.Primop, outputs, inputs...)
 	newNode.CallType = node.CallType
 	newNode.source = node.source
+	if node.IsLambda() {
+		newNode.Lambda = makeLambda(node.CallType)
+		if proc != nil {
+			addToProc(newNode, proc)
+		} else {
+			addToProc(newNode, node.Lambda.Proc)
+		}
+	}
+	if node.CallType == ProcLambda {
+		proc = newNode
+	}
 	newNode.Next = make([]*CallNodeT, len(node.Next))
 	for i, next := range node.Next {
-		AttachNext(newNode, CopyNodeTree(next).(*CallNodeT), i)
+		AttachNext(newNode, copyNodeTree(next, proc).(*CallNodeT), i)
 	}
 	for _, oldVar := range node.Outputs {
 		if oldVar != nil {
 			oldVar.Copy = nil
 		}
-	}
-	if node.IsLambda() {
-		Lambdas.Add(newNode)
 	}
 	return newNode
 }

@@ -9,8 +9,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-
-	"github.com/s48/transform/util"
 )
 
 // The CPS intermediate language has three types of nodes: call
@@ -316,8 +314,10 @@ type CallNodeT struct {
 
 	Block BasicBlockT // proc and jump lambdas and call exits of conditionals
 
+	Lambda *LambdaT // where a proc or jump lambda is, nil for a call exit
+
 	Name string // for debugging
-	Id   int    // ditto
+	Id   int    // ditto, and the order of lambdas in a LambdaT's sets
 }
 
 // Most calls have one Next call.  Conditionals have two or more,
@@ -370,13 +370,10 @@ func MakeLambda(name string, callType CallTypeT, outputs []*VariableT) *CallNode
 	}
 	call := MakeCall(LookupPrimop(primopName), outputs)
 	call.CallType = callType
+	call.Lambda = makeLambda(callType)
 	call.Name = name
-	Lambdas.Add(call)
 	return call
 }
-
-// Set containing all calls that do not have a single predecessor.
-var Lambdas = util.SetT[*CallNodeT]{}
 
 // For debugging.  This is the topmost node and has no parent.
 var TopLambda *CallNodeT
@@ -523,7 +520,7 @@ func Erase(rawNode NodeT) {
 		for _, vart := range node.Outputs {
 			EraseVariable(vart)
 		}
-		Lambdas.Remove(node)
+		removeFromProc(node)
 	case *LiteralNodeT:
 		// nothing to do
 	case *ReferenceNodeT:
@@ -686,4 +683,5 @@ func CheckNode(topCall *CallNodeT) {
 		}
 	}
 	check(topCall, nil)
+	checkLambdas(topCall)
 }

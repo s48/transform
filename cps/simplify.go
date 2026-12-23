@@ -220,6 +220,7 @@ func substituteLambdaForVar(vart *VariableT, node *CallNodeT) bool {
 func SimplifyJump(call *CallNodeT) {
 	if IsCallNode(call.Inputs[0]) {
 		target := call.Inputs[0].(*CallNodeT)
+		jumpBecomesExit(target)
 		target.CallType = CallExit
 		target.Primop = LookupPrimop("let")
 		target.Inputs = append(target.Inputs, make([]NodeT, len(call.Inputs)-1)...)
@@ -374,7 +375,12 @@ func splitLetrec(call *CallNodeT) {
 			primop = "letrec"
 		}
 		place := bindingPlace(leastCommonAncestor(refs))
-		InsertCallParent(place, MakeCall(LookupPrimop(primop), component, lambdas...))
+		binding := MakeCall(LookupPrimop(primop), component)
+		binding.Inputs = make([]NodeT, len(lambdas))
+		InsertCallParent(place, binding)
+		for i, lambda := range lambdas {
+			AttachLambda(binding, i, lambda.(*CallNodeT))
+		}
 	}
 	RemoveCall(call)
 }
@@ -434,8 +440,9 @@ func RemoveUnusedInputs(top *CallNodeT) {
 		change := true
 		for change {
 			change = false
-			for lambda := range Lambdas {
-				if lambda.CallType == JumpLambda &&
+			for _, lambda := range AllLambdas(top) {
+				// A lambda that has been erased is in no proc lambda.
+				if lambda.CallType == JumpLambda && lambda.Lambda.Proc != nil &&
 					removeUnusedJumpInputs(lambda) {
 					change = true
 				}
@@ -668,6 +675,7 @@ func TurnCallIntoLet(call *CallNodeT, proc *CallNodeT) {
 		ReplaceInput(call.Inputs[0], proc)
 	}
 	call.Primop = LookupPrimop("let")
+	procBecomesJump(proc)
 	MarkChanged(proc)
 }
 

@@ -231,6 +231,9 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 	block.AddPrimopVarsCall("let", []*VariableT{vart}, val)
 	AttachNext(block.Last, DetachNext(top.Next[0]))
 	AttachNext(top, block.First)
+	for _, jumpLambda := range jumpLambdas {
+		addToEnclosingProc(jumpLambda.(*CallNodeT))
+	}
 
 	temp := joinValueVar.Refs
 	joinValueVar.Refs = []*ReferenceNodeT{}

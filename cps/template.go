@@ -102,6 +102,7 @@ func PrintTemplate(
 		panic(fmt.Sprintf("PrintTemplate used %d of %d templates",
 			printer.next, len(templates)))
 	}
+	SetLambdaScopes(proc)
 	return proc
 }
 
@@ -278,8 +279,5 @@ func (template *callTemplateT) print(printer *templatePrinterT) NodeT {
 		AttachNext(call, printer.print().(*CallNodeT), i)
 	}
 	printer.binders = printer.binders[:len(printer.binders)-1]
-	if call.IsLambda() {
-		Lambdas.Add(call)
-	}
 	return call
 }

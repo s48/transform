@@ -265,7 +265,7 @@ func (graph *EscapeGraphT) doGroup(group []*cps.CallNodeT) {
 func (graph *EscapeGraphT) newLocation(name string, binder *cps.CallNodeT) *LocationT {
 	loc := &LocationT{name: name, result: -1}
 	if binder != nil {
-		loc.proc = procOf(binder)
+		loc.proc = cps.EnclosingProc(binder)
 		loc.loopDepth = loopDepth(binder)
 	}
 	graph.locations = append(graph.locations, loc)
@@ -363,7 +363,7 @@ func (graph *EscapeGraphT) StoredInto(call *cps.CallNodeT) *LocationT {
 			return nil
 		}
 		if binder.Primop.Name() == "new" {
-			if procOf(binder) != graph.proc {
+			if cps.EnclosingProc(binder) != graph.proc {
 				return nil
 			}
 			return graph.Object(binder)
@@ -613,14 +613,6 @@ func mayHoldAddress(typ types.Type) bool {
 	}
 	basic, isBasic := typ.Underlying().(*types.Basic)
 	return !isBasic || basic.Info()&(types.IsNumeric|types.IsBoolean) == 0
-}
-
-// The procedure lambda that 'call' is in.
-func procOf(call *cps.CallNodeT) *cps.CallNodeT {
-	for call.CallType != cps.ProcLambda {
-		call = call.Parent()
-	}
-	return call
 }
 
 // Calls 'f' on 'call' and each call below it.
