@@ -6,6 +6,7 @@ package backend
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/s48/transform/cps"
 )
@@ -55,7 +56,7 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 		}
 		block.size = totalSize
 	}
-	// TODO: Figure out a better block order.
+	blocks = rotateLoops(blocks)
 	for i, block := range blocks[1:] {
 		blocks[i].fallThrough = block
 	}
@@ -99,6 +100,66 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 			instsLoc := &insts[len(insts)-1]
 			*instsLoc = append(*instsLoc, moreInsts...)
 		}
+	}
+	return blocks
+}
+
+// Moves each loop's header block, when it ends with a branch, to just
+// after the block that jumps back to it, so that a loop whose header
+// tests for leaving it has one branch per iteration instead of a branch
+// at the top and a jump at the bottom:
+//
+//	header:                      j header
+//	  bge  i,n,exit            body:
+//	body:                        ...
+//	  ...                ->    header:
+//	  j    header                blt  i,n,body
+//	exit:                      exit:
+//
+// Entering the loop then takes a jump to the header, once.  A header
+// that ends with a jump gains nothing from this, as it would then need
+// a jump to the block that used to follow it.  If several blocks jump
+// back to the header, it goes after the last of them.  The first block,
+// the procedure's entry, stays first.
+func rotateLoops[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
+	loopHeaders := map[*CodeBlockT[T]]*CodeBlockT[T]{}
+	loopParents := map[*CodeBlockT[T]]*CodeBlockT[T]{}
+	headers := cps.FindLoopBlocks(
+		blocks,
+		func(block *CodeBlockT[T]) []*CodeBlockT[T] { return block.next },
+		func(block *CodeBlockT[T], loopHeader *CodeBlockT[T], loopParent *CodeBlockT[T], loopDepth int) {
+			loopHeaders[block] = loopHeader
+			loopParents[block] = loopParent
+		})
+	// Whether 'block' is in the loop whose header is 'header', either
+	// directly or in a loop inside it.
+	inLoop := func(block *CodeBlockT[T], header *CodeBlockT[T]) bool {
+		for loop := loopHeaders[block]; loop != nil; loop = loopParents[loop] {
+			if loop == header {
+				return true
+			}
+		}
+		return false
+	}
+	for _, header := range headers {
+		if header == blocks[0] || !header.hasBranch {
+			continue
+		}
+		latch := -1
+		for i, block := range blocks {
+			if block != header && inLoop(block, header) && slices.Contains(block.next, header) {
+				latch = i
+			}
+		}
+		if latch < 0 {
+			continue
+		}
+		at := slices.Index(blocks, header)
+		blocks = slices.Insert(blocks, latch+1, header)
+		if latch < at {
+			at += 1
+		}
+		blocks = slices.Delete(blocks, at, at+1)
 	}
 	return blocks
 }
