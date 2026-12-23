@@ -14,7 +14,7 @@ import (
 	"slices"
 )
 
-func init() { fmt.Sprintf("") } // suppress '"fmt" imported and not used' error
+var _ = fmt.Sprintf // suppress '"fmt" imported and not used' error
 
 // Replace old-node with new-node, noting that a change has been made at this
 // point in the tree.
@@ -250,7 +250,6 @@ func Nodeify(rawSpec any) NodeT {
 		return MakeLiteral(spec, typ)
 	default:
 		panic(fmt.Sprintf("can't coerce to a node: %v", spec))
-		return nil
 	}
 }
 
@@ -408,14 +407,13 @@ func CalledLambda(call *CallNodeT) *CallNodeT {
 				return lambda
 			}
 		}
-		if !call.IsCall() {
+		if !call.IsProcCall() {
 			panic("unknown called-variable binding call " + CallString(binder))
 		}
 		return nil
 	default:
 		panic("unknown called node type")
 	}
-	return nil
 }
 
 // The variable that the lambda 'call' is bound to by a let or letrec, or
@@ -677,7 +675,6 @@ func ContainingBlock(node NodeT) BasicBlockT {
 	}
 	PpCps(node)
 	panic("no basic block")
-	return nil
 }
 
 //----------------------------------------------------------------

@@ -111,7 +111,6 @@ func cpsExpr(astNode ast.Expr, env *envT, calls *CallsT) []valueT {
 	default:
 		panic(fmt.Sprintf("unrecognized expression %T %s", astNode, source(astNode.Pos())))
 	}
-	return nil
 }
 
 // Remove any parens or applications of generics to types.

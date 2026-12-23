@@ -85,21 +85,21 @@ func LookupPrimop(name string) PrimopT {
 // continuation is output 0 of the called procedure, so argument
 // ArgumentStart()+i is its output i+1.  InlineProcedureCall makes any
 // changes the call needs and then calls TurnCallIntoLet.
-type CallPrimopT interface {
+type ProcCallPrimopT interface {
 	CalledArg(call *CallNodeT) int
 	ArgumentStart() int
 	InlineProcedureCall(call *CallNodeT, proc *CallNodeT)
 }
 
-// Whether 'node' calls a procedure (see CallPrimopT).
-func (node *CallNodeT) IsCall() bool {
-	_, okay := node.Primop.(CallPrimopT)
+// Whether 'node' calls a procedure (see ProcCallPrimopT).
+func (node *CallNodeT) IsProcCall() bool {
+	_, okay := node.Primop.(ProcCallPrimopT)
 	return okay
 }
 
 // The primop of 'node', which calls a procedure.
-func callPrimop(node *CallNodeT) CallPrimopT {
-	primop, okay := node.Primop.(CallPrimopT)
+func procCallPrimop(node *CallNodeT) ProcCallPrimopT {
+	primop, okay := node.Primop.(ProcCallPrimopT)
 	if !okay {
 		panic("not a procedure call: " + CallString(node))
 	}
@@ -109,17 +109,17 @@ func callPrimop(node *CallNodeT) CallPrimopT {
 // The index of the input of 'node', which calls a procedure, that is the
 // called procedure.
 func (node *CallNodeT) CalledArg() int {
-	return callPrimop(node).CalledArg(node)
+	return procCallPrimop(node).CalledArg(node)
 }
 
 // The index of the first argument of 'node', which calls a procedure.
 func (node *CallNodeT) ArgumentStart() int {
-	return callPrimop(node).ArgumentStart()
+	return procCallPrimop(node).ArgumentStart()
 }
 
 // Inlines 'proc' as the procedure called by 'call'.
 func InlineProcedureCall(call *CallNodeT, proc *CallNodeT) {
-	callPrimop(call).InlineProcedureCall(call, proc)
+	procCallPrimop(call).InlineProcedureCall(call, proc)
 }
 
 //----------------------------------------------------------------

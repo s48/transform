@@ -515,7 +515,7 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 			PpCps(val)
 		}
 		converted.Add(vart)
-		Push(&procs, PackageProcT{vart, val})
+		Push(&procs, PackageProcT{Var: vart, Val: val})
 	}
 	convertFunc := func(vart *VariableT) {
 		binding := PackageBinding(vart)

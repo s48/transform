@@ -263,7 +263,7 @@ func SimplifyMethodValue(call *CallNodeT) {
 	SimplifyNext(call)
 	for _, ref := range slices.Clone(call.Outputs[0].Refs) {
 		caller := ref.Parent()
-		if caller.IsCall() && ref.Index() == caller.CalledArg() {
+		if caller.IsProcCall() && ref.Index() == caller.CalledArg() {
 			InsertInput(caller, caller.ArgumentStart(), CopyNodeTree(call.Inputs[1]))
 			ReplaceInput(ref, CopyNodeTree(call.Inputs[0]))
 		}

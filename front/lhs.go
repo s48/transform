@@ -121,7 +121,6 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 	default:
 		panic(fmt.Sprintf("unrecognized LHS %T %+v", astNode, astNode))
 	}
-	return nil
 }
 
 // x.f, where 'x' is a struct or a pointer to one.  The selection's

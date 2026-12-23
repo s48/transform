@@ -77,7 +77,7 @@ import (
 //  not always possible to identify which ProcLambda will be invoked
 //  by a particular ProcCall.  A ProcCall always has one next call,
 //  to which the procedure returns; there are no tail calls.  Other
-//  primops that call procedures (see CallPrimopT) can have
+//  primops that call procedures (see ProcCallPrimopT) can have
 //  compile-time inputs between the procedure and its arguments.
 //
 //  - The first output of a ProcLambda is its continuation variable

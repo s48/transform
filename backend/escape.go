@@ -204,7 +204,7 @@ func FindEscapes(procs []cps.PackageProcT, debug bool) {
 func (graph *EscapeGraphT) callees(proc *cps.CallNodeT) []*cps.CallNodeT {
 	callees := []*cps.CallNodeT{}
 	procCalls(proc, func(call *cps.CallNodeT) {
-		if call.IsCall() {
+		if call.IsProcCall() {
 			callee := graph.procs[call.InputVariable(call.CalledArg())]
 			if callee != nil && !slices.Contains(callees, callee) {
 				callees = append(callees, callee)

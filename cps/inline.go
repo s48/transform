@@ -33,7 +33,7 @@ func IsSmallProc(proc *CallNodeT) bool {
 		}
 		if !call.IsLambda() {
 			calls += 1
-			if call.IsCall() {
+			if call.IsProcCall() {
 				procCalls += 1
 			}
 			if maxInlineCalls < calls || maxInlineProcCalls < procCalls {

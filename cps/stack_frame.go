@@ -223,7 +223,7 @@ func addFrameInput(call *CallNodeT, frameVar *VariableT) {
 	insertCall(call, "cellRef", temp, frameVar)
 	inputs := call.Inputs
 	index := len(inputs)
-	if call.IsCall() {
+	if call.IsProcCall() {
 		index = call.ArgumentStart()
 		call.Inputs = slices.Concat(inputs[:index], []NodeT{nil}, inputs[index:])
 		for i, input := range call.Inputs[index+1:] {

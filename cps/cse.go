@@ -13,7 +13,7 @@ import (
 	"math/big"
 )
 
-func init() { fmt.Sprintf("") }
+var _ = fmt.Sprintf // suppress '"fmt" imported and not used' error
 
 func Cse(top *CallNodeT) {
 	exprs := &cseStateT{
