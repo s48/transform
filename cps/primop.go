@@ -39,19 +39,44 @@ type SimplifierT interface {
 	Simplify(call *CallNodeT)
 }
 
-// Primops that cause any state change must implement this and
-// return true.
+// The kinds of side effect that a call can have, as a set of bits.
+type EffectsT uint8
+
+const (
+	// The call changes memory or other state, as a store, a procedure
+	// call, or printing does.
+	WritesState EffectsT = 1 << iota
+	// The call's outputs depend on memory or other state, as a load's
+	// does.
+	ReadsState
+	// The call may trap, as a division by a value that may be zero does.
+	MayTrap
+	// The call allocates a new object, so that two calls give different
+	// objects.
+	Allocates
+)
+
+// Primops whose calls can have side effects must implement this.
+// SideEffects returns the kinds of side effect that 'call' can have,
+// or zero if it has none.
 type SideAffectorT interface {
-	SideEffects() bool
+	SideEffects(call *CallNodeT) EffectsT
 }
 
-func (node *CallNodeT) HasSideEffects() bool {
+// The kinds of side effect that 'node' can have (see SideAffectorT).
+func (node *CallNodeT) SideEffects() EffectsT {
 	primop, okay := node.Primop.(SideAffectorT)
 	if okay {
-		return primop.SideEffects()
+		return primop.SideEffects(node)
 	} else {
-		return false
+		return 0
 	}
+}
+
+// Whether 'node' must be kept even if its outputs are not used: it
+// changes state or may trap.
+func (node *CallNodeT) MustBeKept() bool {
+	return node.SideEffects()&(WritesState|MayTrap) != 0
 }
 
 // ToCps is implemented by 'macro' primops that handle their own

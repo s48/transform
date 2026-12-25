@@ -130,7 +130,7 @@ func SimplifyNext(call *CallNodeT) {
 			simplifyCall(next)
 
 			next = call.Next[i]
-			if next.IsSimplified() && !next.HasSideEffects() && len(next.Next) == 1 &&
+			if next.IsSimplified() && !next.MustBeKept() && len(next.Next) == 1 &&
 				Every(func(vart *VariableT) bool { return len(vart.Refs) == 0 },
 					next.Outputs) {
 				RemoveCall(next)
@@ -491,10 +491,11 @@ func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 // If the i'th parameter of 'lambda', a jump lambda, is used only to
 // compute the values that the jumps to 'lambda' pass for it, removes
 // those uses, leaving the parameter unused.  The values are computed by
-// calls that have no side effects, whose inputs are the parameter or
-// the outputs of other such calls, and whose outputs are used only by
-// other such calls or as the i'th argument of a jump to 'lambda'.  The
-// jumps' arguments are removed, leaving them empty, and then the calls.
+// calls that neither change state nor may trap, whose inputs are the
+// parameter or the outputs of other such calls, and whose outputs are
+// used only by other such calls or as the i'th argument of a jump to
+// 'lambda'.  The jumps' arguments are removed, leaving them empty, and
+// then the calls.
 func removeSelfUpdates(lambda *CallNodeT, i int) {
 	binding := LambdaBinding(lambda)
 	calls := []*CallNodeT{}
@@ -510,7 +511,7 @@ func removeSelfUpdates(lambda *CallNodeT, i int) {
 				jumpArgs = append(jumpArgs, ref)
 				continue
 			}
-			if call.IsLambda() || call.HasSideEffects() || len(call.Next) != 1 {
+			if call.IsLambda() || call.MustBeKept() || len(call.Next) != 1 {
 				return
 			}
 			if !slices.Contains(calls, call) {
