@@ -23,9 +23,11 @@
 // leaves are literals, 'i', and values bound outside the loop.
 //
 // Only innermost loops, which have no loops in them, are done.  The
-// loop's test of 'i' is left as it is, so 'i' is still incremented.  The
 // calls that compute the values are left for the simplifier to remove,
-// which it does once they are no longer used.
+// which it does once they are no longer used.  If the only remaining uses
+// of 'i' are the loop's tests of it and its increments, the tests are
+// replaced by tests of one of the new parameters (see
+// test_replacement.go), so that 'i' is no longer needed.
 
 package cps
 
@@ -50,6 +52,9 @@ func ReduceInductionVariables(top *CallNodeT) bool {
 				induction := loop.findInduction(i)
 				if induction != nil {
 					for induction.findAndReduceLinear() {
+					}
+					if induction.reduced != nil {
+						induction.replaceTests()
 					}
 				}
 			}
@@ -113,6 +118,17 @@ type inductionT struct {
 	stepper    PrimopT                 // the primop of one of 'increments'
 	subtracts  bool                    // whether 'stepper' subtracts
 	linears    map[*VariableT]*linearT // values found to be linear, or nil
+	reduced    *reducedT               // the reduced value with the shortest chain, or nil
+}
+
+// A value that has been reduced: 'param', the new parameter of the loop
+// lambda that holds it, 'chain', the calls that computed it from the
+// induction variable i (see chain), and 'coefficient', the x in the
+// x*i + y that it is.
+type reducedT struct {
+	param       *VariableT
+	chain       []*CallNodeT
+	coefficient int64
 }
 
 // A linear function of the induction variable i, x*i + y, where x is a
@@ -459,31 +475,12 @@ func (induction *inductionT) reduce(
 	loop.lambda.Outputs = append(loop.lambda.Outputs, param)
 	inductionIndex := slices.Index(loop.lambda.Outputs, induction.variable)
 	chain := induction.chain(target)
+	if induction.reduced == nil || len(chain) < len(induction.reduced.chain) {
+		induction.reduced = &reducedT{param, chain, coefficient}
+	}
 	for _, entry := range loop.entries {
 		start := entry.Inputs[inductionIndex+1]
-		copies := map[*VariableT]*VariableT{}
-		for _, call := range chain {
-
-			inputs := make([]NodeT, len(call.Inputs))
-			for i, input := range call.Inputs {
-				ref, isRef := input.(*ReferenceNodeT)
-				switch {
-				case isRef && ref.Variable == induction.variable:
-					inputs[i] = CopyNodeTree(start)
-				case isRef && copies[ref.Variable] != nil:
-					inputs[i] = MakeReferenceNode(copies[ref.Variable])
-				default:
-					inputs[i] = CopyNodeTree(input)
-				}
-			}
-			output := copyVariable(call.Outputs[0])
-			copies[call.Outputs[0]] = output
-			copied := MakeCall(call.Primop, []*VariableT{output}, inputs...)
-			copied.source = call.source
-
-			InsertCallParent(entry, copied)
-		}
-		addJumpInput(entry, MakeReferenceNode(copies[value]))
+		addJumpInput(entry, MakeReferenceNode(induction.copyChain(chain, start, entry)))
 	}
 	stepper := target.Primop
 	var bType types.Type
@@ -545,6 +542,40 @@ func (induction *inductionT) chain(target *CallNodeT) []*CallNodeT {
 	}
 	add(target)
 	return chain
+}
+
+// Copies the calls in 'chain' (see chain) to just before 'before', with
+// the induction variable replaced by copies of 'node', and returns the
+// copy of the last call's output.  'node' must be a literal or a variable
+// that is bound where 'before' is, and 'before' must be in the scope of
+// the chain's inputs that are bound outside the loop lambda.
+func (induction *inductionT) copyChain(
+	chain []*CallNodeT,
+	node NodeT,
+	before *CallNodeT,
+) *VariableT {
+	copies := map[*VariableT]*VariableT{}
+	var output *VariableT
+	for _, call := range chain {
+		inputs := make([]NodeT, len(call.Inputs))
+		for i, input := range call.Inputs {
+			ref, isRef := input.(*ReferenceNodeT)
+			switch {
+			case isRef && ref.Variable == induction.variable:
+				inputs[i] = CopyNodeTree(node)
+			case isRef && copies[ref.Variable] != nil:
+				inputs[i] = MakeReferenceNode(copies[ref.Variable])
+			default:
+				inputs[i] = CopyNodeTree(input)
+			}
+		}
+		output = copyVariable(call.Outputs[0])
+		copies[call.Outputs[0]] = output
+		copied := MakeCall(call.Primop, []*VariableT{output}, inputs...)
+		copied.source = call.source
+		InsertCallParent(before, copied)
+	}
+	return output
 }
 
 // Adds 'node' as a new last input of 'jump'.

@@ -434,6 +434,10 @@ func bindingPlace(node NodeT) *CallNodeT {
 // If we do remove anything we have to simplify the program and
 // go again, in case removing unused jump arguments caused other
 // values to become unused.
+// A parameter that is used only to compute the values passed for it
+// when the lambda is jumped to, such as a loop index that is no longer
+// used except to increment it, is removed along with those computations
+// (see removeSelfUpdates).
 
 func RemoveUnusedInputs(top *CallNodeT) {
 	for {
@@ -459,6 +463,9 @@ func RemoveUnusedInputs(top *CallNodeT) {
 func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 	unused := []int{}
 	for i, vart := range lambda.Outputs {
+		if !vart.IsUnused() {
+			removeSelfUpdates(lambda, i)
+		}
 		if vart.IsUnused() {
 			Push(&unused, i)
 		}
@@ -470,12 +477,65 @@ func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 	for _, ref := range LambdaBinding(lambda).Refs {
 		call := ref.parent
 		for _, i := range unused {
-			Erase(DetachInput(call.Inputs[i+1]))
+			// removeSelfUpdates may already have removed it.
+			if !IsNil(call.Inputs[i+1]) {
+				Erase(DetachInput(call.Inputs[i+1]))
+			}
 		}
 		RemoveNullInputs(call, len(call.Inputs)-len(unused))
 		MarkChanged(call)
 	}
 	return true
+}
+
+// If the i'th parameter of 'lambda', a jump lambda, is used only to
+// compute the values that the jumps to 'lambda' pass for it, removes
+// those uses, leaving the parameter unused.  The values are computed by
+// calls that have no side effects, whose inputs are the parameter or
+// the outputs of other such calls, and whose outputs are used only by
+// other such calls or as the i'th argument of a jump to 'lambda'.  The
+// jumps' arguments are removed, leaving them empty, and then the calls.
+func removeSelfUpdates(lambda *CallNodeT, i int) {
+	binding := LambdaBinding(lambda)
+	calls := []*CallNodeT{}
+	jumpArgs := []NodeT{}
+	pending := []*VariableT{lambda.Outputs[i]}
+	for j := 0; j < len(pending); j++ {
+		for _, ref := range pending[j].Refs {
+			call := ref.parent
+			if call.Primop.Name() == "jump" &&
+				call.InputVariable(0) == binding &&
+				ref.Index() == i+1 {
+
+				jumpArgs = append(jumpArgs, ref)
+				continue
+			}
+			if call.IsLambda() || call.HasSideEffects() || len(call.Next) != 1 {
+				return
+			}
+			if !slices.Contains(calls, call) {
+				calls = append(calls, call)
+				pending = append(pending, call.Outputs...)
+			}
+		}
+	}
+	for _, arg := range jumpArgs {
+		MarkChanged(arg.Parent())
+		Erase(DetachInput(arg))
+	}
+	// Each call is removed once its outputs are no longer used, which is
+	// after the calls that use them are removed.
+	for 0 < len(calls) {
+		remaining := []*CallNodeT{}
+		for _, call := range calls {
+			if Every(func(vart *VariableT) bool { return len(vart.Refs) == 0 }, call.Outputs) {
+				RemoveCall(call)
+			} else {
+				remaining = append(remaining, call)
+			}
+		}
+		calls = remaining
+	}
 }
 
 //----------------------------------------------------------------

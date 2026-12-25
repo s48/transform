@@ -5,6 +5,7 @@ package cps
 
 import (
 	"fmt"
+	"go/token"
 	"math/bits"
 )
 
@@ -101,6 +102,29 @@ func CallExpression(call *CallNodeT) (ExpressionT, int64) {
 		return NoExpression, 0
 	}
 	return primop.Expression(call)
+}
+
+// Primops whose calls are conditionals that compare two integers or
+// pointers implement this, for passes such as linear-function test
+// replacement (see test_replacement.go).  Comparison returns token.LSS if
+// call tests whether input 0 is less than input 1, token.EQL if it tests
+// whether they are equal, or token.ILLEGAL if it does neither, as for a
+// comparison of strings.  The primop must choose how to compare from the
+// types of the inputs, so that a call whose inputs are replaced by
+// values of another type, such as pointers in place of signed integers,
+// compares them correctly.
+type ComparisonPrimopT interface {
+	Comparison(call *CallNodeT) token.Token
+}
+
+// The comparison that 'call' does, or token.ILLEGAL if it does none
+// (see ComparisonPrimopT).
+func CallComparison(call *CallNodeT) token.Token {
+	primop, isComparison := call.Primop.(ComparisonPrimopT)
+	if !isComparison || len(call.Inputs) != 2 {
+		return token.ILLEGAL
+	}
+	return primop.Comparison(call)
 }
 
 var PrimopTable = map[string]PrimopT{}
