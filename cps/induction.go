@@ -1,0 +1,591 @@
+// Copyright 2026 Richard Kelsey. All rights reserved.
+// See file LICENSE for notices and license.
+
+// Strength reduction of induction variables.
+//
+// The loops are those that FindLoopBlocks finds, each of which starts
+// with a jump lambda.  One of the lambda's parameters is an induction
+// variable if each jump back passes it plus a constant, as for 'i' in
+// 'for i := 0; i < n; i++'.  A value computed in the loop that is a
+// linear function of 'i', a constant coefficient times 'i' plus a value
+// that doesn't change in the loop, can be kept in a new parameter of the
+// loop instead of being computed from 'i' each time.  The jumps into the
+// loop pass the value for the 'i' that they pass, and the jumps back
+// pass the parameter plus the coefficient times their step.  For
+// example, the address of s[i] becomes a pointer that goes up by the
+// element size.
+//
+// The value is replaced everywhere in the loop lambda, including after
+// the loop exits, where the parameter is still the value for the last
+// 'i'.  Primops say how their calls compute values with expressions (see
+// ExpressionPrimopT), so this doesn't depend on the back end.  The
+// linear values come from calls that are pure arithmetic, and their
+// leaves are literals, 'i', and values bound outside the loop.
+//
+// Only innermost loops, which have no loops in them, are done.  The
+// loop's test of 'i' is left as it is, so 'i' is still incremented.  The
+// calls that compute the values are left for the simplifier to remove,
+// which it does once they are no longer used.
+
+package cps
+
+import (
+	"go/constant"
+	"go/types"
+	"slices"
+
+	"github.com/s48/transform/util"
+)
+
+// Reduces the induction variables in the innermost loops in 'top', a
+// procedure, and in the procedures in it.  Returns true if anything was
+// changed, in which case 'top' needs to be resimplified.
+func ReduceInductionVariables(top *CallNodeT) bool {
+	for _, proc := range AllLambdas(top) {
+		if proc.CallType != ProcLambda {
+			continue
+		}
+		for _, loop := range innermostLoops(proc) {
+			for i := range len(loop.lambda.Outputs) {
+				induction := loop.findInduction(i)
+				if induction != nil {
+					for induction.findAndReduceLinear() {
+					}
+				}
+			}
+		}
+	}
+	return !top.IsSimplified()
+}
+
+// A loop: its jump lambda and the jumps to it, those from the loop's
+// blocks, which go back to the start of the loop, and the others, which
+// enter it.
+type loopT struct {
+	lambda        *CallNodeT
+	enclosingProc *CallNodeT
+	entries       []*CallNodeT
+	backs         []*CallNodeT
+}
+
+// The loops in 'proc', a proc lambda, that have no loops in them, as
+// FindLoopBlocks finds them.
+func innermostLoops(proc *CallNodeT) []*loopT {
+	blocks := FindBasicBlocks[*inductBlockT](proc, makeInductBlock)
+	outerLoops := util.NewSet[*inductBlockT]()
+	headers := FindLoopBlocks(
+		blocks,
+		func(block *inductBlockT) []*inductBlockT { return block.next },
+		func(block *inductBlockT, header *inductBlockT, parent *inductBlockT, depth int) {
+			block.header = header
+			if parent != nil {
+				outerLoops.Add(parent)
+			}
+		})
+	for _, block := range blocks {
+		block.start.Block = nil
+	}
+	loops := []*loopT{}
+	for _, header := range headers {
+		if outerLoops.Contains(header) {
+			continue
+		}
+		entries := []*CallNodeT{}
+		backs := []*CallNodeT{}
+		for _, block := range header.previous {
+			if block.header == header {
+				Push(&backs, block.end)
+			} else {
+				Push(&entries, block.end)
+			}
+		}
+		loops = append(loops, &loopT{header.start, EnclosingProc(header.start), entries, backs})
+	}
+	return loops
+}
+
+// What is known about an induction variable while its loop is reduced.
+type inductionT struct {
+	loop       *loopT
+	variable   *VariableT
+	steps      []int64                 // the step on each of loop.backs
+	increments util.SetT[*CallNodeT]   // the calls that add the steps
+	stepper    PrimopT                 // the primop of one of 'increments'
+	subtracts  bool                    // whether 'stepper' subtracts
+	linears    map[*VariableT]*linearT // values found to be linear, or nil
+}
+
+// A linear function of the induction variable i, x*i + y, where x is a
+// constant and y doesn't change in the loop.  If 'isConstant' is true
+// then x is zero and y is 'value'.  Otherwise x is 'value' and y is not
+// known.
+//
+// Usually y isn't known at compile time.  It is computed from values
+// bound outside the loop, such as a slice's data pointer, and the pass
+// doesn't need it: the jumps into the loop compute the reduced value's
+// first value by copying the calls that compute it, and the jumps back
+// add x times their step.  y is needed only when it is the multiplier in
+// a multiplication or the count in a shift, which keep the function
+// linear only if they are constants, so a y that is a literal, or that
+// is computed from literals, is kept.
+type linearT struct {
+	isConstant bool
+	value      int64
+}
+
+// x, the coefficient of the induction variable.
+func (linear *linearT) coefficient() int64 {
+	if linear.isConstant {
+		return 0
+	}
+	return linear.value
+}
+
+// The loop lambda's i'th parameter as an induction variable, or nil if
+// it isn't one: each jump back passes it plus or minus a literal, or
+// passes it unchanged, and at least one doesn't pass it unchanged.
+func (loop *loopT) findInduction(i int) *inductionT {
+	vart := loop.lambda.Outputs[i]
+	induction := &inductionT{
+		loop:       loop,
+		variable:   vart,
+		steps:      make([]int64, len(loop.backs)),
+		increments: util.NewSet[*CallNodeT](),
+	}
+	for j, back := range loop.backs {
+		arg := back.InputVariable(i + 1)
+		if arg == nil {
+			return nil // a literal
+		}
+		if arg == vart {
+			continue // steps[j] defaults to zero
+		}
+		increment := arg.Binder
+		if increment == nil {
+			return nil
+		}
+		expression, _ := CallExpression(increment)
+		if !((expression == AddExpression || expression == SubtractExpression) &&
+			increment.InputVariable(0) == vart) {
+
+			return nil
+		}
+		step, isLiteral := literalInt(increment.Inputs[1])
+		if !isLiteral {
+			return nil
+		}
+		induction.subtracts = expression == SubtractExpression
+		if induction.subtracts {
+			step = -step
+		}
+		induction.steps[j] = step
+		induction.increments.Add(increment)
+		induction.stepper = increment.Primop
+	}
+	if induction.stepper == nil {
+		return nil // loop invariant
+	}
+	return induction
+}
+
+// The value of 'node' if it is an integer literal that fits in an int64.
+func literalInt(node NodeT) (int64, bool) {
+	literal, isLiteral := node.(*LiteralNodeT)
+	if !isLiteral {
+		return 0, false
+	}
+	value, isConstant := literal.Value.(constant.Value)
+	if !isConstant || value.Kind() != constant.Int {
+		return 0, false
+	}
+	return constant.Int64Val(value)
+}
+
+// ----------------------------------------------------------------
+// Finds a call in the loop that computes a linear function of the
+// induction variable, with a nonzero coefficient, that is used other than
+// by more linear arithmetic, and that the jumps back can step, and
+// reduces it (see reduce).  The jumps back step the value with a copy of
+// the call itself (see stepInputs) or, if the value has the induction
+// variable's type, with a copy of one of the calls that step the
+// induction variable.  Returns false if there is no such call.
+//
+// A value with a nonzero coefficient is computed from the induction
+// variable by linear arithmetic, so the candidates are found by following
+// the uses of the induction variable through the calls that are linear.
+// Calls in proc lambdas in the loop are left alone, as they may be
+// called fewer times than the loop is run.
+func (induction *inductionT) findAndReduceLinear() bool {
+	induction.linears = map[*VariableT]*linearT{}
+	seen := util.NewSet[*VariableT]()
+	pending := []*VariableT{induction.variable}
+	for i := 0; i < len(pending); i++ {
+		for _, ref := range pending[i].Refs {
+			call := ref.Parent()
+			if induction.increments.Contains(call) ||
+				!hasExpression(call) ||
+				seen.Contains(call.Outputs[0]) ||
+				EnclosingProc(call) != induction.loop.enclosingProc {
+
+				continue
+			}
+			value := call.Outputs[0]
+			linear := induction.linearVariable(value)
+			if linear == nil {
+				continue
+			}
+			if linear.coefficient() != 0 && induction.hasNonlinearUse(value) {
+				a, b, isSelfStepped := induction.stepInputs(call)
+				if isSelfStepped || value.Type == induction.variable.Type {
+					induction.reduce(induction.loop, call, linear.coefficient(), a, b, isSelfStepped)
+					return true
+				}
+			}
+			seen.Add(value)
+			pending = append(pending, value)
+		}
+	}
+	return false
+}
+
+// Whether any of the uses of 'vart' is other than by a call whose output
+// is also linear.
+func (induction *inductionT) hasNonlinearUse(vart *VariableT) bool {
+	for _, ref := range vart.Refs {
+		user := ref.Parent()
+		if !hasExpression(user) || induction.linearVariable(user.Outputs[0]) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether 'call' has an expression (see ExpressionPrimopT).
+func hasExpression(call *CallNodeT) bool {
+	expression, _ := CallExpression(call)
+	return expression != NoExpression
+}
+
+// The inputs of 'call', a target, that are changed to step it: the call
+// computes a + b, a - b, or a + b*k, where 'a' doesn't change in the loop
+// and 'b' is a linear function of the induction variable.  Each jump back
+// passes a copy of the call with 'a' replaced by the target's parameter
+// and 'b' by the literal coefficient(b)*step (see reduce).  Returns the
+// indexes of 'a' and 'b' and whether the call has that form.
+func (induction *inductionT) stepInputs(call *CallNodeT) (int, int, bool) {
+	expression, _ := CallExpression(call)
+	a, b := 0, 1
+	switch expression {
+	case AddExpression:
+		if !induction.isLoopInvariant(call.Inputs[a]) {
+			a, b = b, a // a + b is b + a
+		}
+	case SubtractExpression, ScaledAddExpression:
+	default:
+		return 0, 0, false
+	}
+	if induction.isLoopInvariant(call.Inputs[a]) {
+		return a, b, true
+	} else {
+		return 0, 0, false
+	}
+}
+
+// Whether 'node' doesn't change in the loop.  It is true only for values
+// that are linear functions of the induction variable with a zero
+// coefficient, so it is false for some values that don't change, such
+// as a loop parameter that every jump back passes unchanged or a call
+// without an expression whose inputs don't change.
+func (induction *inductionT) isLoopInvariant(node NodeT) bool {
+	linear := induction.linearNode(node)
+	return linear != nil && linear.coefficient() == 0
+}
+
+// Whether 'node' is a literal or a variable bound outside the loop
+// lambda.
+func (induction *inductionT) isBoundOutside(node NodeT) bool {
+	switch node := node.(type) {
+	case *LiteralNodeT:
+		return true
+	case *ReferenceNodeT:
+		binder := node.Variable.Binder
+		return binder == nil || !isAncestor(binder, induction.loop.lambda)
+	}
+	return false
+}
+
+// 'node' as a linear function of the induction variable, or nil if it
+// isn't one.
+func (induction *inductionT) linearNode(node NodeT) *linearT {
+	switch node := node.(type) {
+	case *LiteralNodeT:
+		value, isInt := literalInt(node)
+		if isInt {
+			return &linearT{isConstant: true, value: value}
+		}
+		return &linearT{}
+	case *ReferenceNodeT:
+		return induction.linearVariable(node.Variable)
+	}
+	return nil
+}
+
+// 'vart' as a linear function of the induction variable, or nil if it
+// isn't one.
+func (induction *inductionT) linearVariable(vart *VariableT) *linearT {
+	if vart == induction.variable {
+		return &linearT{value: 1}
+	}
+	binder := vart.Binder
+	if binder == nil || !isAncestor(binder, induction.loop.lambda) {
+		return &linearT{}
+	}
+	linear, isKnown := induction.linears[vart]
+	if isKnown {
+		return linear
+	}
+	// Nil, in case of a cycle, which arithmetic in a loop can't have.
+	induction.linears[vart] = nil
+	linear = induction.evaluate(binder)
+	induction.linears[vart] = linear
+	return linear
+}
+
+// The value of 'call' as a linear function of the induction variable,
+// or nil if it isn't one.
+func (induction *inductionT) evaluate(call *CallNodeT) *linearT {
+	expression, k := CallExpression(call)
+	if expression == NoExpression {
+		return nil
+	}
+	x := induction.linearNode(call.Inputs[0])
+	y := induction.linearNode(call.Inputs[1])
+	if x == nil || y == nil {
+		return nil
+	}
+	if expression == ScaledAddExpression {
+		y = combine(TimesExpression, y, &linearT{isConstant: true, value: k})
+		expression = AddExpression
+	}
+	return combine(expression, x, y)
+}
+
+// The linear function 'x op y', or nil if it isn't linear.  Integer
+// arithmetic wraps, which keeps these exact.
+func combine(op ExpressionT, x *linearT, y *linearT) *linearT {
+	both := x.isConstant && y.isConstant
+	switch op {
+	case AddExpression:
+		if both {
+			return &linearT{isConstant: true, value: x.value + y.value}
+		} else {
+			return &linearT{value: x.coefficient() + y.coefficient()}
+		}
+	case SubtractExpression:
+		if both {
+			return &linearT{isConstant: true, value: x.value - y.value}
+		} else {
+			return &linearT{value: x.coefficient() - y.coefficient()}
+		}
+	case TimesExpression:
+		switch {
+		case both:
+			return &linearT{isConstant: true, value: x.value * y.value}
+		case x.isConstant:
+			return &linearT{value: x.value * y.coefficient()}
+		case y.isConstant:
+			return &linearT{value: x.coefficient() * y.value}
+		case x.coefficient() == 0 && y.coefficient() == 0:
+			return &linearT{} // coefficient = 0
+		}
+	case ShiftLeftExpression:
+		switch {
+		case y.isConstant && 0 <= y.value:
+			if x.isConstant {
+				return &linearT{isConstant: true, value: x.value << y.value}
+			} else {
+				return &linearT{value: x.coefficient() << y.value}
+			}
+		case x.coefficient() == 0 && y.coefficient() == 0:
+			return &linearT{} // coefficient = 0
+		}
+	}
+	return nil
+}
+
+// ----------------------------------------------------------------
+// Replaces the output of 'target' with a new parameter of the loop
+// lambda, p.
+//
+// 'target' computes a linear function of the induction variable i,
+// x*i + y, where x is 'coefficient', a non-zero constant, and y doesn't
+// change in the loop.
+//
+// Before each jump into the loop, the calls that compute the target's
+// value are copied, with i replaced by the value that the jump passes for
+// it, and their result is passed for p.
+//
+// Each jump back, loop.backs[j], passes i + s for i, where s is
+// induction.steps[j]: s is negative if the jump passes i minus a literal
+// and zero if it passes i unchanged.  The jump passes p's next value,
+// which it computes from p's current value by adding x*s to it, using a
+// copy of one of two calls:
+//
+//   - If 'isSelfStepped' is true, 'target' computes A + B, A - B, or
+//     A + B*k, where A is target.Inputs[aIndex], which doesn't change in
+//     the loop, and B is target.Inputs[bIndex], which is a linear
+//     function of i, w*i + z, where w is x, -x, or x/k respectively.  The
+//     copy is of 'target', with p as input aIndex and the literal w*s as
+//     input bIndex, so it computes p + w*s, p - w*s, or p + w*s*k, each
+//     of which is p + x*s.
+//   - If 'isSelfStepped' is false, 'aIndex' and 'bIndex' are not used,
+//     and the output of 'target' has the type of i.  The copy is of the
+//     call that steps i on one of the jumps back, which computes i minus
+//     a literal if induction.subtracts is true and i plus a literal if it
+//     is false.  The copy computes p - (-x*s) or p + x*s respectively.
+//
+// A jump back with s = 0 passes p unchanged.
+func (induction *inductionT) reduce(
+	loop *loopT,
+	target *CallNodeT,
+	coefficient int64,
+	aIndex int,
+	bIndex int,
+	isSelfStepped bool,
+) {
+	value := target.Outputs[0]
+	param := MakeVariable(value.Name, value.Type, value.Source)
+	param.Binder = loop.lambda
+	loop.lambda.Outputs = append(loop.lambda.Outputs, param)
+	inductionIndex := slices.Index(loop.lambda.Outputs, induction.variable)
+	chain := induction.chain(target)
+	for _, entry := range loop.entries {
+		start := entry.Inputs[inductionIndex+1]
+		copies := map[*VariableT]*VariableT{}
+		for _, call := range chain {
+
+			inputs := make([]NodeT, len(call.Inputs))
+			for i, input := range call.Inputs {
+				ref, isRef := input.(*ReferenceNodeT)
+				switch {
+				case isRef && ref.Variable == induction.variable:
+					inputs[i] = CopyNodeTree(start)
+				case isRef && copies[ref.Variable] != nil:
+					inputs[i] = MakeReferenceNode(copies[ref.Variable])
+				default:
+					inputs[i] = CopyNodeTree(input)
+				}
+			}
+			output := copyVariable(call.Outputs[0])
+			copies[call.Outputs[0]] = output
+			copied := MakeCall(call.Primop, []*VariableT{output}, inputs...)
+			copied.source = call.source
+
+			InsertCallParent(entry, copied)
+		}
+		addJumpInput(entry, MakeReferenceNode(copies[value]))
+	}
+	stepper := target.Primop
+	var bType types.Type
+	if isSelfStepped {
+		// The step of 'b' is its coefficient times the induction
+		// variable's step.
+		coefficient = induction.linearNode(target.Inputs[bIndex]).coefficient()
+		bType = nodeType(target.Inputs[bIndex])
+	} else {
+		// param + coefficient*step, or param - -coefficient*step.
+		stepper = induction.stepper
+		aIndex, bIndex = 0, 1
+		if induction.subtracts {
+			coefficient = -coefficient
+		}
+		bType = value.Type
+	}
+	for j, back := range loop.backs {
+		step := induction.steps[j]
+		if step == 0 {
+			addJumpInput(back, MakeReferenceNode(param))
+			continue
+		}
+		literal := MakeLiteral(constant.MakeInt64(coefficient*step), bType)
+		WrapIntLiteral(literal)
+		inputs := make([]NodeT, 2)
+		inputs[aIndex] = MakeReferenceNode(param)
+		inputs[bIndex] = literal
+		output := copyVariable(value)
+		stepped := MakeCall(stepper, []*VariableT{output}, inputs...)
+		stepped.source = target.source
+		InsertCallParent(back, stepped)
+		addJumpInput(back, MakeReferenceNode(output))
+	}
+	for _, ref := range slices.Clone(value.Refs) {
+		ReplaceInput(ref, MakeReferenceNode(param))
+	}
+}
+
+// The calls in the loop that 'target' depends on, and 'target', each
+// after those whose outputs it uses.  They are all linear arithmetic.
+func (induction *inductionT) chain(target *CallNodeT) []*CallNodeT {
+	chain := []*CallNodeT{}
+	var add func(call *CallNodeT)
+	add = func(call *CallNodeT) {
+		if slices.Contains(chain, call) {
+			return
+		}
+		for i := range call.Inputs {
+			vart := call.InputVariable(i)
+			if !(vart == nil ||
+				vart == induction.variable ||
+				induction.isBoundOutside(call.Inputs[i])) {
+
+				add(vart.Binder)
+			}
+		}
+		chain = append(chain, call)
+	}
+	add(target)
+	return chain
+}
+
+// Adds 'node' as a new last input of 'jump'.
+func addJumpInput(jump *CallNodeT, node NodeT) {
+	jump.Inputs = append(jump.Inputs, nil)
+	AttachInput(jump, len(jump.Inputs)-1, node)
+	MarkChanged(jump)
+}
+
+//----------------------------------------------------------------
+// Our own block type for finding loops.
+
+type inductBlockT struct {
+	// the usual basic-block fields
+	start    *CallNodeT
+	end      *CallNodeT
+	next     []*inductBlockT
+	previous []*inductBlockT
+	// loop header
+	header *inductBlockT
+}
+
+func makeInductBlock() *inductBlockT {
+	return &inductBlockT{}
+}
+
+func (block *inductBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
+	block.start = start
+	block.end = end
+}
+
+func (block *inductBlockT) AddNext(rawNext BasicBlockT) {
+	next := rawNext.(*inductBlockT)
+	block.next = append(block.next, next)
+	next.previous = append(next.previous, block)
+}
+
+func (block *inductBlockT) GetEnd() *CallNodeT {
+	return block.end
+}
+
+func compareInductBlocks(a, b *inductBlockT) int {
+	return compareIds(a.start, b.start)
+}

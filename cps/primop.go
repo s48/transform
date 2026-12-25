@@ -69,6 +69,40 @@ type CompilatorT interface {
 	ToCps(args []NodeT, resultVars []*VariableT, calls *CallsT)
 }
 
+// Primops whose calls compute a value by integer arithmetic on their
+// inputs implement this, for passes such as the strength reduction of
+// induction variables (see induction.go).  Expression returns how call
+// computes its one output from its two inputs, x and y, or NoExpression
+// if it doesn't compute it by such arithmetic, as when the call can trap
+// or its result wraps at fewer than 64 bits.  The int64 is the constant
+// k of ScaledAddExpression and is otherwise unused.  For example, the
+// address of the element at index y in an array of 8-byte elements at x
+// is ScaledAddExpression with k = 8.
+type ExpressionPrimopT interface {
+	Expression(call *CallNodeT) (ExpressionT, int64)
+}
+
+type ExpressionT int
+
+const (
+	NoExpression        ExpressionT = iota
+	AddExpression                   // x + y
+	SubtractExpression              // x - y
+	TimesExpression                 // x * y
+	ShiftLeftExpression             // x << y
+	ScaledAddExpression             // x + y*k
+)
+
+// The expression for 'call', or NoExpression if there is none (see
+// ExpressionPrimopT).
+func CallExpression(call *CallNodeT) (ExpressionT, int64) {
+	primop, isExpression := call.Primop.(ExpressionPrimopT)
+	if !isExpression || len(call.Outputs) != 1 || len(call.Inputs) != 2 {
+		return NoExpression, 0
+	}
+	return primop.Expression(call)
+}
+
 var PrimopTable = map[string]PrimopT{}
 
 func LookupPrimop(name string) PrimopT {
