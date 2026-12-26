@@ -51,7 +51,7 @@ func ReduceInductionVariables(top *CallNodeT) bool {
 			for i := range len(loop.lambda.Outputs) {
 				induction := loop.findInduction(i)
 				if induction != nil {
-					for induction.findAndReduceLinear() {
+					for induction.findAndReduceLinear(proc) {
 					}
 					if induction.reduced != nil {
 						induction.replaceTests()
@@ -63,19 +63,38 @@ func ReduceInductionVariables(top *CallNodeT) bool {
 	return !top.IsSimplified()
 }
 
-// A loop: its jump lambda and the jumps to it, those from the loop's
+// A loop: its jump lambda, the jumps to it, those from the loop's
 // blocks, which go back to the start of the loop, and the others, which
-// enter it.
+// enter it, and the loop's blocks, including those of any loops in it.
+// A block's calls are those from its start, by way of each one's only
+// next call, to its end.  The blocks are in the order FindBasicBlocks
+// found them, in which a block comes after those that contain calls
+// that are its ancestors.  'depth' is the number of loops the loop is
+// in, counting itself, and 'isInnermost' is true if there are no loops
+// in it.
 type loopT struct {
-	lambda        *CallNodeT
-	enclosingProc *CallNodeT
-	entries       []*CallNodeT
-	backs         []*CallNodeT
+	lambda      *CallNodeT
+	entries     []*CallNodeT
+	backs       []*CallNodeT
+	blocks      []*inductBlockT
+	depth       int
+	isInnermost bool
 }
 
 // The loops in 'proc', a proc lambda, that have no loops in them, as
 // FindLoopBlocks finds them.
 func innermostLoops(proc *CallNodeT) []*loopT {
+	loops := []*loopT{}
+	for _, loop := range findLoops(proc) {
+		if loop.isInnermost {
+			loops = append(loops, loop)
+		}
+	}
+	return loops
+}
+
+// The loops in 'proc', a proc lambda, as FindLoopBlocks finds them.
+func findLoops(proc *CallNodeT) []*loopT {
 	blocks := FindBasicBlocks[*inductBlockT](proc, makeInductBlock)
 	outerLoops := util.NewSet[*inductBlockT]()
 	headers := FindLoopBlocks(
@@ -83,6 +102,10 @@ func innermostLoops(proc *CallNodeT) []*loopT {
 		func(block *inductBlockT) []*inductBlockT { return block.next },
 		func(block *inductBlockT, header *inductBlockT, parent *inductBlockT, depth int) {
 			block.header = header
+			if block == header {
+				block.parent = parent
+				block.depth = depth
+			}
 			if parent != nil {
 				outerLoops.Add(parent)
 			}
@@ -92,19 +115,29 @@ func innermostLoops(proc *CallNodeT) []*loopT {
 	}
 	loops := []*loopT{}
 	for _, header := range headers {
-		if outerLoops.Contains(header) {
-			continue
+		loopBlocks := []*inductBlockT{}
+		for _, block := range blocks {
+			if block.isInLoop(header) {
+				loopBlocks = append(loopBlocks, block)
+			}
 		}
 		entries := []*CallNodeT{}
 		backs := []*CallNodeT{}
 		for _, block := range header.previous {
-			if block.header == header {
+			if block.isInLoop(header) {
 				Push(&backs, block.end)
 			} else {
 				Push(&entries, block.end)
 			}
 		}
-		loops = append(loops, &loopT{header.start, EnclosingProc(header.start), entries, backs})
+		loops = append(loops, &loopT{
+			lambda:      header.start,
+			entries:     entries,
+			backs:       backs,
+			blocks:      loopBlocks,
+			depth:       header.depth,
+			isInnermost: !outerLoops.Contains(header),
+		})
 	}
 	return loops
 }
@@ -231,7 +264,7 @@ func literalInt(node NodeT) (int64, bool) {
 // the uses of the induction variable through the calls that are linear.
 // Calls in proc lambdas in the loop are left alone, as they may be
 // called fewer times than the loop is run.
-func (induction *inductionT) findAndReduceLinear() bool {
+func (induction *inductionT) findAndReduceLinear(proc *CallNodeT) bool {
 	induction.linears = map[*VariableT]*linearT{}
 	seen := util.NewSet[*VariableT]()
 	pending := []*VariableT{induction.variable}
@@ -241,7 +274,7 @@ func (induction *inductionT) findAndReduceLinear() bool {
 			if induction.increments.Contains(call) ||
 				!hasExpression(call) ||
 				seen.Contains(call.Outputs[0]) ||
-				EnclosingProc(call) != induction.loop.enclosingProc {
+				EnclosingProc(call) != proc {
 
 				continue
 			}
@@ -317,15 +350,17 @@ func (induction *inductionT) isLoopInvariant(node NodeT) bool {
 	return linear != nil && linear.coefficient() == 0
 }
 
-// Whether 'node' is a literal or a variable bound outside the loop
-// lambda.
-func (induction *inductionT) isBoundOutside(node NodeT) bool {
+// Whether 'node' is a literal or a variable bound outside the call that
+// binds the loop lambda, which is the loop lambda's parent.  Such a
+// variable doesn't change in the loop and is in scope just before that
+// call.
+func (loop *loopT) isBoundOutside(node NodeT) bool {
 	switch node := node.(type) {
 	case *LiteralNodeT:
 		return true
 	case *ReferenceNodeT:
 		binder := node.Variable.Binder
-		return binder == nil || !isAncestor(binder, induction.loop.lambda)
+		return binder == nil || !isAncestor(binder, loop.lambda.Parent())
 	}
 	return false
 }
@@ -533,7 +568,7 @@ func (induction *inductionT) chain(target *CallNodeT) []*CallNodeT {
 			vart := call.InputVariable(i)
 			if !(vart == nil ||
 				vart == induction.variable ||
-				induction.isBoundOutside(call.Inputs[i])) {
+				induction.loop.isBoundOutside(call.Inputs[i])) {
 
 				add(vart.Binder)
 			}
@@ -594,8 +629,25 @@ type inductBlockT struct {
 	end      *CallNodeT
 	next     []*inductBlockT
 	previous []*inductBlockT
-	// loop header
+	// The header of the innermost loop that the block is in, or nil if
+	// it is in none.
 	header *inductBlockT
+	// Only for headers: the header of the next outer loop, or nil if
+	// there is none, and the number of loops the header's loop is in,
+	// counting itself.
+	parent *inductBlockT
+	depth  int
+}
+
+// Whether 'block' is in the loop whose header is 'header', directly or
+// in a loop in it.
+func (block *inductBlockT) isInLoop(header *inductBlockT) bool {
+	for loop := block.header; loop != nil; loop = loop.parent {
+		if loop == header {
+			return true
+		}
+	}
+	return false
 }
 
 func makeInductBlock() *inductBlockT {

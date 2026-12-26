@@ -55,7 +55,7 @@ func (induction *inductionT) replaceTests() {
 // doesn't change in the loop.
 func (induction *inductionT) isTest(call *CallNodeT, iIndex int) bool {
 	return CallComparison(call) != token.ILLEGAL &&
-		induction.isBoundOutside(call.Inputs[1-iIndex])
+		induction.loop.isBoundOutside(call.Inputs[1-iIndex])
 }
 
 // Whether 'ref' is the argument that one of the jumps back passes for
