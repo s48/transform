@@ -718,7 +718,7 @@ func TestMergeCancelsSearches(t *testing.T) {
 	if alloc.searchQueue.Dequeue() != upperSearch {
 		t.Fatalf("wrong search is first")
 	}
-	path, found := upperSearch.extend()
+	path, found, _ := upperSearch.extend()
 	if found != lower {
 		t.Fatalf("search found the wrong chain")
 	}

@@ -43,7 +43,8 @@
 // loop but not referenced in it.  It has a single link that covers the
 // entire loop, or the outermost such loop if there are several, which
 // is considered to be outside the loop.  At a jump the links of the
-// arguments are connected to those of the JumpLambda's outputs.  Links
+// arguments are connected to those of the JumpLambda's outputs, except
+// for arguments that are live after the jump (see connectJump).  Links
 // and chains are for values, and the same value may be bound to
 // different variables.  When all links have been added you can follow
 // the links from where a value is created to all of the places that it
@@ -62,11 +63,7 @@
 // deeper ones.  Empty paths, between chains that are directly connected,
 // come first.  Constants come after everything else, as they never need
 // to be spilled.  Links in inner loops come before those in outer ones, as
-// good allocation is more important there.  Within a loop, paths that go
-// through a jump from an argument to an output come after those that
-// stay within one variable.  Otherwise an argument that is live after the
-// jump may be merged with the output, which keeps it from being merged
-// with the rest of its own variable.
+// good allocation is more important there.
 //
 // The algorithm progresses by removing the first search and extending
 // it along its shallowest leaf.  If this reaches a chain, possibly the
@@ -223,10 +220,17 @@ func addUse(vart *cps.VariableT, node cps.NodeT, link *linkT) {
 }
 
 type linkT struct {
-	id        int // for debugging
-	variable  *cps.VariableT
-	starts    []*linkT
-	ends      []*linkT
+	id       int // for debugging
+	variable *cps.VariableT
+	starts   []*linkT
+	ends     []*linkT
+	// The links of the outputs that a jump passes this link's value to,
+	// where the value splits: it is live after the jump, so this link is
+	// not connected to the outputs (see connectJump).  The jump moves the
+	// value to the outputs, so this is a use, and the link can be the end of
+	// a path just as a chain can.  Searches go on to these links, but a path
+	// to one of them starts there rather than including this link.
+	splits    []*linkT
 	liveRange liveRangeT
 	chain     *chainT // if it is in one
 	spilled   bool    // it cannot be in a chain
@@ -778,7 +782,18 @@ func (block *regBlockT) connectNext() {
 }
 
 // If the block ends with a jump, connect the links of the jump's arguments
-// to those of the outputs of the JumpLambda it jumps to.
+// to those of the outputs of the JumpLambda it jumps to.  The jump moves
+// each argument to its output's location whether or not they are
+// connected (see findJumpMoves), so the connections are only for merging.
+//
+// An argument that is live after the jump, other than a constant, is not
+// connected.  It is live alongside the output, so the two need different
+// registers and the jump needs a move.  If the argument's links before
+// the jump were merged with the output, those after it would need a
+// register of their own, and a second move wherever they meet the first
+// again, as when the value goes around an outer loop.  The output's link
+// is added to the argument's splits instead, so that searches can still
+// reach it.
 
 func (alloc *allocatorT) connectJump(block *regBlockT) {
 	for i, argument := range block.jumpArgs {
@@ -786,12 +801,16 @@ func (alloc *allocatorT) connectJump(block *regBlockT) {
 		output := block.next[0].outputLink(i)
 		if argument != nil && output != nil {
 			end := block.endLinks[argument]
-			joinLinks(end, output)
-			// The output's value may come only from constants, which are not in
-			// chains.  Searches from constants have the lowest priority, so
-			// this has a search of its own.
-			if regAlloc(argument).constant != nil && alloc.rootLinkClass(end) == nil {
-				alloc.addRootLink(end, alloc.rootLinkClass(regAlloc(argument).definition))
+			if regAlloc(argument).constant == nil && block.next[0].liveIn.Contains(argument) {
+				cps.Push(&end.splits, output)
+			} else {
+				joinLinks(end, output)
+				// The output's value may come only from constants, which are not in
+				// chains.  Searches from constants have the lowest priority, so
+				// this has a search of its own.
+				if regAlloc(argument).constant != nil && alloc.rootLinkClass(end) == nil {
+					alloc.addRootLink(end, alloc.rootLinkClass(regAlloc(argument).definition))
+				}
 			}
 		}
 	}

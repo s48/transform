@@ -28,11 +28,7 @@ import (
 //
 // Constants come after everything else, as they never need to be spilled.
 // Links inside loops come before those outside, so that inner loops are
-// done before outer ones.  Within a loop, paths that go through a jump from
-// an argument to an output come after those that stay within one variable.
-// Otherwise an argument that is live after the jump may be merged with the
-// output, which keeps it from being merged with the rest of its own
-// variable.
+// done before outer ones.
 
 type searchT struct {
 	id        int                 // used for making sorts deterministic
@@ -49,6 +45,9 @@ type searchLinkT struct {
 	link     *linkT
 	parent   *searchLinkT // nil if the link is next to the chain
 	priority int          // lower values are extended first
+	// The path starts at one of a link's splits, and so does not lead
+	// down from the search's chain or link.
+	detached bool
 }
 
 // The ordering criteria for the path from the search's start to a leaf,
@@ -57,7 +56,6 @@ type searchLinkT struct {
 //   - empty paths come first
 //   - paths with a constant's link come last
 //   - paths whose shallowest link is in a deeper loop come first
-//   - paths that go from an argument to an output come later
 //   - shorter paths, in program points, come first
 //
 // Values too large for their fields are clamped, which can only make
@@ -65,29 +63,24 @@ type searchLinkT struct {
 const (
 	maxLoopDepth   = 1<<8 - 1
 	maxSearchDepth = 1<<16 - 1
-	jumpBit        = 1 << 16
-	loopDepthShift = 17
-	constantBit    = 1 << 25
-	notDirectBit   = 1 << 26
+	loopDepthShift = 16
+	constantBit    = 1 << 24
+	notDirectBit   = 1 << 25
 )
 
 // The priority of the path that goes through 'parent', if it is non-nil,
-// to 'link'.  'jump' is true if the step to 'link' goes from an argument
-// to an output.  Empty paths have priority zero.
-func pathPriority(link *linkT, parent *searchLinkT, jump bool) int {
+// to 'link'.  Empty paths have priority zero.
+func pathPriority(link *linkT, parent *searchLinkT) int {
 	depth := link.liveRange.size()
 	loopDepth := min(link.loopDepth, maxLoopDepth)
 	priority := notDirectBit
 	if parent != nil {
 		depth += parent.priority & maxSearchDepth
 		loopDepth = min(loopDepth, maxLoopDepth-(parent.priority>>loopDepthShift)&maxLoopDepth)
-		priority |= parent.priority & (constantBit | jumpBit)
+		priority |= parent.priority & constantBit
 	}
 	if regAlloc(link.variable).constant != nil {
 		priority |= constantBit
-	}
-	if jump {
-		priority |= jumpBit
 	}
 	return priority | (maxLoopDepth-loopDepth)<<loopDepthShift | min(depth, maxSearchDepth)
 }
@@ -112,14 +105,18 @@ func (search *searchT) restart() {
 	}
 }
 
-// Add the links that 'from' leads to.
+// Add the links that 'from' leads to.  Those that are its splits start
+// detached paths of their own.
 func (search *searchT) addLeaves(from *linkT, parent *searchLinkT) {
 	for _, link := range from.ends {
-		search.addLeaf(link, parent, from.variable != link.variable)
+		search.addLeaf(link, parent, parent != nil && parent.detached)
+	}
+	for _, link := range from.splits {
+		search.addLeaf(link, nil, true)
 	}
 }
 
-func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, jump bool) {
+func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, detached bool) {
 	if link.spilled || link.source != nil || search.seen.Contains(link) {
 		return
 	}
@@ -128,10 +125,11 @@ func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, jump bool) {
 		leaf = &searchLinkT{
 			link:     link,
 			parent:   parent,
-			priority: pathPriority(link, parent, jump),
+			priority: pathPriority(link, parent),
+			detached: detached,
 		}
 		cps.Push(&link.searches, search)
-	} else if parent == nil && search.chain != nil && link.chain.root() != search.chain {
+	} else if !detached && parent == nil && search.chain != nil && link.chain.root() != search.chain {
 		leaf = &searchLinkT{link: link, direct: true}
 	} else {
 		return // below a leaf, so extend() finds it
@@ -156,14 +154,16 @@ func (leaves *leafHeapT) Pop() any {
 
 // Extends the search along the shortest leaf.  If that reaches a chain
 // this returns the path, which may be empty, and the chain.  If it reaches
-// a use in a fixed register then it returns the path and nil.  Otherwise
-// it returns nil.
-func (search *searchT) extend() ([]*linkT, *chainT) {
+// a use in a fixed register, or a link with splits, then it returns
+// the path and nil.  Otherwise it returns nil.  The last result is true
+// if the path is detached, and so does not lead down from the search's
+// chain or link.
+func (search *searchT) extend() ([]*linkT, *chainT, bool) {
 	leaf := heap.Pop(&search.leaves).(*searchLinkT)
 	if leaf.direct {
 		lower := leaf.link.chain.root()
 		search.checkClass(lower.class)
-		return []*linkT{}, lower
+		return []*linkT{}, lower, false
 	}
 	for _, end := range leaf.link.ends {
 		lower := end.chain.root()
@@ -176,19 +176,21 @@ func (search *searchT) extend() ([]*linkT, *chainT) {
 			cps.Push(&path, branch.link)
 		}
 		slices.Reverse(path)
-		return path, lower
+		return path, lower, leaf.detached
 	}
-	if len(leaf.link.fixedUses) != 0 {
-		search.checkClass(leaf.link.fixedUses[0].register.Class())
+	if len(leaf.link.fixedUses) != 0 || len(leaf.link.splits) != 0 {
+		if len(leaf.link.fixedUses) != 0 {
+			search.checkClass(leaf.link.fixedUses[0].register.Class())
+		}
 		path := []*linkT{}
 		for branch := leaf; branch != nil; branch = branch.parent {
 			cps.Push(&path, branch.link)
 		}
 		slices.Reverse(path)
-		return path, nil
+		return path, nil, leaf.detached
 	}
 	search.addLeaves(leaf.link, leaf)
-	return nil, nil
+	return nil, nil, false
 }
 
 //----------------------------------------------------------------
@@ -242,7 +244,7 @@ func (alloc *allocatorT) mergeChains(class *cps.RegisterClassT) {
 // Extends a search that has been taken from the queue, adding any path it
 // finds.  The search goes back in the queue if it has more to do.
 func (alloc *allocatorT) extendSearch(search *searchT) {
-	path, lower := search.extend()
+	path, lower, detached := search.extend()
 	if path != nil && len(path) == 0 {
 		// The chains are directly connected.
 		chains := []*chainT{search.chain, lower}
@@ -254,10 +256,18 @@ func (alloc *allocatorT) extendSearch(search *searchT) {
 		}
 	} else if path != nil {
 		search.cancelled = true // a new one is started if needed
-		alloc.addPath(search.chain, lower, path, search.class)
+		if detached {
+			alloc.addPath(nil, lower, path, search.class)
+		} else {
+			alloc.addPath(search.chain, lower, path, search.class)
+		}
 		if search.chain == nil {
 			// Does nothing if the link is now in a chain.
 			alloc.startRootSearch(search.root, search.class)
+		} else if detached {
+			// The path did not lead down from the chain, so addPath did not
+			// start its search again.
+			alloc.startSearch(search.chain.root())
 		}
 	} else if len(search.leaves) != 0 {
 		alloc.searchQueue.Enqueue(search)
