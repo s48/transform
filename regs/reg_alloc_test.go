@@ -79,13 +79,13 @@ func (block *regBlockT) addTestCall(
 	for range outputs {
 		outputSpecs = append(outputSpecs, &cps.RegUseSpecT{PhaseOffset: outputPhase, Class: class})
 	}
-	if block.start == nil {
-		block.start = call
+	if block.Start == nil {
+		block.Start = call
 		call.Block = block
 	} else {
-		call.SetParent(block.end)
+		call.SetParent(block.End)
 	}
-	block.end = call
+	block.End = call
 	cps.Push(&block.calls, call)
 	block.inputSpecs = append(block.inputSpecs, inputSpecs)
 	block.outputSpecs = append(block.outputSpecs, outputSpecs)
@@ -95,7 +95,7 @@ func (block *regBlockT) addTestCall(
 
 func (block *regBlockT) addTestConstant(vart *cps.VariableT) *cps.CallNodeT {
 	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{vart}, cps.LateRegUse)
-	call := block.end
+	call := block.End
 	call.Primop = testPrimopT{name: "loadReg"}
 	call.Inputs = []cps.NodeT{&cps.LiteralNodeT{}}
 	vart.Binder = call
@@ -291,12 +291,12 @@ func TestFindLiveRangesBranches(t *testing.T) {
 
 // Make the last call added to the block be a jump to the target block.
 func (block *regBlockT) makeTestJump(target *regBlockT) {
-	block.end.Primop = testPrimopT{name: "jump"}
-	block.end.Inputs = append([]cps.NodeT{target.start}, block.end.Inputs...)
+	block.End.Primop = testPrimopT{name: "jump"}
+	block.End.Inputs = append([]cps.NodeT{target.Start}, block.End.Inputs...)
 	specs := &block.inputSpecs[block.callCount-1]
 	*specs = append([]*cps.RegUseSpecT{nil}, *specs...)
-	block.jumpArgs = findJumpArgs(block.end, *specs)
-	target.start.CallType = cps.JumpLambda
+	block.jumpArgs = findJumpArgs(block.End, *specs)
+	target.Start.CallType = cps.JumpLambda
 	block.AddNext(target)
 }
 
@@ -359,7 +359,7 @@ func TestConnectJump(t *testing.T) {
 	if len(entry.endLinks[a].ends) != 2 || len(back.endLinks) != 2 {
 		t.Errorf("wrong links at jumps")
 	}
-	if len(regAlloc(q).uses[exit.start.Inputs[0]].ends) != 0 {
+	if len(regAlloc(q).uses[exit.Start.Inputs[0]].ends) != 0 {
 		t.Errorf("exit use should have no ends")
 	}
 }

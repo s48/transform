@@ -45,14 +45,14 @@ func HoistLoopInvariants(top *CallNodeT) bool {
 		loops := findLoops(proc)
 		maxDepth := 0
 		for _, loop := range loops {
-			maxDepth = max(maxDepth, loop.depth)
+			maxDepth = max(maxDepth, loop.LoopDepth)
 		}
 		for depth := maxDepth; 1 <= depth; depth-- {
 			if depth < maxDepth {
 				loops = findLoops(proc)
 			}
 			for _, loop := range loops {
-				if loop.depth == depth {
+				if loop.LoopDepth == depth {
 					loop.hoistInvariants()
 				}
 			}
@@ -67,11 +67,11 @@ func HoistLoopInvariants(top *CallNodeT) bool {
 // start to its end, so a call is reached after any calls in the loop
 // that bind its inputs, which are its ancestors.  If those have been
 // moved, its inputs are now bound outside and it can move too.
-func (loop *loopT) hoistInvariants() {
-	binder := loop.lambda.Parent()
-	for _, block := range loop.blocks {
-		call := block.start
-		for call != block.end {
+func (loop *LoopBlockT) hoistInvariants() {
+	binder := loop.Start.Parent()
+	for _, block := range loop.LoopBlocks {
+		call := block.Start
+		for call != block.End {
 			next := call.Next[0]
 			if loop.isInvariant(call) {
 				moveCall(call, binder)
@@ -85,7 +85,7 @@ func (loop *loopT) hoistInvariants() {
 // before the loop: it is not a lambda, it has one next call, it has no
 // side effects, and its inputs are literals or variables bound outside
 // the call that binds the loop lambda.
-func (loop *loopT) isInvariant(call *CallNodeT) bool {
+func (loop *LoopBlockT) isInvariant(call *CallNodeT) bool {
 	if call.IsLambda() || len(call.Next) != 1 || call.SideEffects() != 0 {
 		return false
 	}

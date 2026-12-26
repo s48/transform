@@ -1,7 +1,7 @@
 // Copyright 2025 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-// Determining the programs loop structure.  This can't yet handle
+// Determining the program's loop structure.  This can't yet handle
 // irreducible call graphs.
 
 package cps
@@ -12,123 +12,191 @@ import (
 	"github.com/s48/transform/util"
 )
 
-type loopBlockT struct {
-	next     []*loopBlockT // the usual basic block fields
-	previous []*loopBlockT
+// A basic block and its place in the loops of its procedure.  An
+// analysis that needs the loops embeds this in its own block type, which
+// is the type parameter:
+//
+//	type myBlockT struct {
+//		cps.GenericLoopBlockT[*myBlockT]
+//		...
+//	}
+//
+// An analysis that needs only the loops can use LoopBlockT instead.  The
+// block's calls are those from Start, by way of each one's only next
+// call, to End.  Next has the blocks that End goes to, and Previous those
+// that go to Start.  FindLoops sets Previous and the loop fields.
+type GenericLoopBlockT[B comparable] struct {
+	Start    *CallNodeT
+	End      *CallNodeT
+	Next     []B
+	Previous []B
 
-	dominator  *loopBlockT
-	loopHeader *loopBlockT // nil if not in a loop
-	loopDepth  int
+	// The header of the innermost loop that the block is in, which for a
+	// header is the block itself, or nil if the block is in no loop.
+	LoopHeader B
+	// The number of loops that the block is in.
+	LoopDepth int
 
 	// Only loop headers have these.
-	backEdges  []*loopBlockT
-	loopBlocks util.SetT[*loopBlockT] // all blocks in the loop
-	loopParent *loopBlockT            // outer loop, if any
+	// The blocks that go to the header from in the loop and from outside
+	// it, each in the order of the header's Previous.
+	BackEdges []B
+	Entries   []B
+	// The loop's blocks, including the header and the blocks of the loops
+	// in it, in the order in which FindLoops was given them.
+	LoopBlocks   []B
+	LoopParent   B   // the header of the next outer loop, if any
+	LoopChildren []B // the headers of the loops directly in this one
+
+	dominator   B
+	otherBlocks util.SetT[B] // LoopBlocks without the header
 }
 
-// This annotates 'theirBlocks' with:
-//  - loopHeader: the header block for whatever loop the block is in
-//                (for loop headers this points to itself)
-//  - loopParent: the next outer loop, only set if this is a header
-//  - loopDepth: loop nesting depth
-// The return value is a slice containing the loop headers.
+// The type of an analysis's blocks: a pointer to a struct that embeds
+// GenericLoopBlockT.
+type LoopBlockerT[B comparable] interface {
+	comparable
+	BasicBlockT
+	Loop() *GenericLoopBlockT[B]
+}
 
-func FindLoopBlocks[T any](
-	theirBlocks []*T,
-	next func(*T) []*T,
-	setResult func(block *T, loopHeader *T, loopParent *T, loopDepth int)) []*T {
+// The GenericLoopBlockT that an analysis's block embeds.
+func (block *GenericLoopBlockT[B]) Loop() *GenericLoopBlockT[B] {
+	return block
+}
 
-	blocks := make([]*loopBlockT, len(theirBlocks))
-	themToUs := map[*T]*loopBlockT{}
-	usToThem := map[*loopBlockT]*T{}
-	for i, theirs := range theirBlocks {
-		block := &loopBlockT{loopBlocks: util.NewSet[*loopBlockT]()}
-		blocks[i] = block
-		themToUs[theirs] = block
-		usToThem[block] = theirs
+func (block *GenericLoopBlockT[B]) Initialize(start *CallNodeT, end *CallNodeT) {
+	block.Start = start
+	block.End = end
+}
+
+// Adds 'next' to the block's Next.  FindLoops sets Previous from Next.
+func (block *GenericLoopBlockT[B]) AddNext(next BasicBlockT) {
+	block.Next = append(block.Next, next.(B))
+}
+
+func (block *GenericLoopBlockT[B]) GetEnd() *CallNodeT {
+	return block.End
+}
+
+// A block for an analysis that needs only the loops.
+type LoopBlockT struct {
+	GenericLoopBlockT[*LoopBlockT]
+}
+
+func MakeLoopBlock() *LoopBlockT {
+	return &LoopBlockT{}
+}
+
+func compareLoopBlocks(a, b *LoopBlockT) int {
+	return compareIds(a.Start, b.Start)
+}
+
+// Finds the basic blocks in 'top', a procedure, using 'makeBlock' to make
+// them, and the loops among them.  Returns the blocks, in the order that
+// FindBasicBlocks finds them, and the loop headers, each before the
+// headers of the loops in its loop.  As with FindBasicBlocks, each
+// block's Start call has the block as its Block.
+func FindLoopBlocks[B LoopBlockerT[B]](top *CallNodeT, makeBlock func() B) ([]B, []B) {
+	blocks := FindBasicBlocks(top, makeBlock)
+	return blocks, FindLoops(blocks)
+}
+
+// Finds the loops among 'blocks', whose Start, End and Next fields are
+// set and whose first block is the procedure's entry, and sets the
+// blocks' Previous and loop fields.  Returns the loop headers, each before
+// the headers of the loops in its loop.
+func FindLoops[B LoopBlockerT[B]](blocks []B) []B {
+	var none B
+	for _, block := range blocks {
+		loop := block.Loop()
+		*loop = GenericLoopBlockT[B]{Start: loop.Start, End: loop.End, Next: loop.Next}
 	}
-	for i, block := range blocks {
-		theirNext := next(theirBlocks[i])
-		block.next = make([]*loopBlockT, len(theirNext))
-		for j, theirs := range theirNext {
-			ours := themToUs[theirs]
-			block.next[j] = ours
-			Push(&ours.previous, block)
+	for _, block := range blocks {
+		for _, next := range block.Loop().Next {
+			Push(&next.Loop().Previous, block)
 		}
 	}
 
 	findDominators(
 		blocks[0],
-		func(b *loopBlockT) []*loopBlockT { return b.next },
-		func(b *loopBlockT, d *loopBlockT) {
-			b.dominator = d
-		})
+		func(block B) []B { return block.Loop().Next },
+		func(block B, dominator B) { block.Loop().dominator = dominator })
 
 	// Find loop headers by looking for edges whose tail dominates
 	// their head.  All blocks on paths upwards from the tail to the
 	// head are in the loop.
-	loopHeaders := []*loopBlockT{}
+	headers := []B{}
 	for _, block := range blocks {
-		for _, n := range block.next {
-			for dom := block.dominator; dom != blocks[0]; dom = dom.dominator {
-				if n == dom {
-					if len(n.backEdges) == 0 {
-						Push(&loopHeaders, n)
+		for _, next := range block.Loop().Next {
+			for dom := block.Loop().dominator; dom != blocks[0]; dom = dom.Loop().dominator {
+				if next == dom {
+					header := next.Loop()
+					if len(header.BackEdges) == 0 {
+						Push(&headers, next)
+						header.otherBlocks = util.NewSet[B]()
 					}
-					Push(&n.backEdges, block)
-					findLoopBlocks(n, block)
+					Push(&header.BackEdges, block)
+					addLoopBlocks(next, block)
 					break
 				}
 			}
 		}
 	}
 
-	//	for _, block := range blocks[1:] {
-	//		block.loopHeader = blocks[0]
-	//	}
-
 	// Sort loops from biggest to smallest.
-	slices.SortFunc(loopHeaders,
-		func(x, y *loopBlockT) int {
-			return len(y.loopBlocks) - len(x.loopBlocks)
+	slices.SortFunc(headers,
+		func(x, y B) int {
+			return len(y.Loop().otherBlocks) - len(x.Loop().otherBlocks)
 		})
 
 	// The sorting means that outer loops are processed before inner
 	// loops, so that each loop ends up with its proper depth and
 	// immediate parent.
-	for _, header := range loopHeaders {
-		header.loopDepth += 1
-		header.loopParent = header.loopHeader
-		header.loopHeader = header
-		for child := range header.loopBlocks {
-			child.loopHeader = header
-			child.loopDepth = header.loopDepth
+	for _, header := range headers {
+		loop := header.Loop()
+		loop.LoopDepth += 1
+		loop.LoopParent = loop.LoopHeader
+		loop.LoopHeader = header
+		if loop.LoopParent != none {
+			Push(&loop.LoopParent.Loop().LoopChildren, header)
+		}
+		for block := range loop.otherBlocks {
+			block.Loop().LoopHeader = header
+			block.Loop().LoopDepth = loop.LoopDepth
+		}
+		loop.BackEdges = nil
+		for _, previous := range loop.Previous {
+			if IsInLoop(previous, header) {
+				Push(&loop.BackEdges, previous)
+			} else {
+				Push(&loop.Entries, previous)
+			}
 		}
 	}
-
-	for i, block := range blocks {
-		setResult(
-			theirBlocks[i],
-			usToThem[block.loopHeader],
-			usToThem[block.loopParent],
-			block.loopDepth)
-	}
-	headers := make([]*T, len(loopHeaders))
-	for i, header := range loopHeaders {
-		headers[i] = usToThem[header]
+	for _, block := range blocks {
+		for header := block.Loop().LoopHeader; header != none; header = header.Loop().LoopParent {
+			Push(&header.Loop().LoopBlocks, block)
+		}
 	}
 	return headers
 }
 
-// Walk up the 'previous' links from 'block' until you hit 'header',
-// adding everything to 'header's loopBlocks.
-
-func findLoopBlocks(header *loopBlockT, block *loopBlockT) {
-	if block == header || header.loopBlocks.Contains(block) {
+// Walk up the Previous links from 'block' until you hit 'header',
+// adding everything to 'header's otherBlocks.
+func addLoopBlocks[B LoopBlockerT[B]](header B, block B) {
+	loop := header.Loop()
+	if block == header || loop.otherBlocks.Contains(block) {
 		return
 	}
-	header.loopBlocks.Add(block)
-	for _, prev := range block.previous {
-		findLoopBlocks(header, prev)
+	loop.otherBlocks.Add(block)
+	for _, previous := range block.Loop().Previous {
+		addLoopBlocks(header, previous)
 	}
+}
+
+// Whether 'block' is in the loop whose header is 'header', directly or in
+// a loop in it.
+func IsInLoop[B LoopBlockerT[B]](block B, header B) bool {
+	return block == header || header.Loop().otherBlocks.Contains(block)
 }

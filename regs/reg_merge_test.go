@@ -218,7 +218,7 @@ func TestMergeJump(t *testing.T) {
 	}
 	// The other is copied.
 	moves, _ := alloc.findMoves([]*regBlockT{entry, target})
-	if len(moves) != 1 || len(moves[entry.end].Before) != 0 || len(moves[entry.end].At) != 1 {
+	if len(moves) != 1 || len(moves[entry.End].Before) != 0 || len(moves[entry.End].At) != 1 {
 		t.Errorf("wrong moves")
 	}
 }
@@ -307,7 +307,7 @@ func addTestJumps(next [][]int) [][]int {
 	result := [][]int{}
 	for _, block := range ordered {
 		nexts := []int{}
-		for _, other := range block.next {
+		for _, other := range block.Next {
 			nexts = append(nexts, slices.Index(ordered, other))
 		}
 		result = append(result, nexts)
@@ -449,7 +449,7 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 				for _, spec := range block.outputSpecs[block.callCount-1] {
 					spec.PhaseOffset = cps.LateRegUse // fixed outputs are late
 				}
-				block.end.Primop = testCallPrimopT{}
+				block.End.Primop = testCallPrimopT{}
 			}
 			vars.Add(outputs...)
 		}
@@ -623,10 +623,10 @@ func simulate(
 				}
 			}
 		}
-		if len(block.next) == 0 {
+		if len(block.Next) == 0 {
 			return
 		}
-		block = block.next[random.Intn(len(block.next))]
+		block = block.Next[random.Intn(len(block.Next))]
 	}
 }
 
@@ -697,7 +697,7 @@ func TestMergeCancelsSearches(t *testing.T) {
 	// Anchors in adjacent calls would be merged before the searches start.
 	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
-	firstUse := block.end.Inputs[0]
+	firstUse := block.End.Inputs[0]
 	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	block.addTestCall(nil, cps.EarlyRegUse, nil, cps.LateRegUse)
 	block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)

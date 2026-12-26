@@ -27,7 +27,7 @@ import (
 // its increments, and tests of it against values that don't change in
 // the loop, replaces those tests with tests of induction.reduced.
 func (induction *inductionT) replaceTests() {
-	inductionIndex := slices.Index(induction.loop.lambda.Outputs, induction.variable)
+	inductionIndex := slices.Index(induction.loop.Start.Outputs, induction.variable)
 	tests := []*CallNodeT{}
 	for _, ref := range induction.variable.Refs {
 		call := ref.Parent()
@@ -63,7 +63,8 @@ func (induction *inductionT) isTest(call *CallNodeT, iIndex int) bool {
 // 'inductionIndex'.
 func (induction *inductionT) isBackArgument(ref *ReferenceNodeT, inductionIndex int) bool {
 	return ref.Index() == inductionIndex+1 &&
-		slices.Contains(induction.loop.backs, ref.Parent())
+		slices.ContainsFunc(induction.loop.BackEdges,
+			func(back *LoopBlockT) bool { return back.End == ref.Parent() })
 }
 
 // Whether 'call' is arithmetic whose output is unused, or is used only
@@ -99,7 +100,7 @@ func (induction *inductionT) replaceTest(test *CallNodeT) {
 	}
 	nIndex := 1 - iIndex
 	n := test.Inputs[nIndex]
-	limit := induction.copyChain(reduced.chain, n, loop.lambda.Parent())
+	limit := induction.copyChain(reduced.chain, n, loop.Start.Parent())
 	if CallComparison(test) == token.LSS && reduced.coefficient < 0 {
 		iIndex, nIndex = nIndex, iIndex
 	}

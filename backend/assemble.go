@@ -38,14 +38,14 @@ type CodeGeneratorT[T any] interface {
 }
 
 func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlockT[T] {
-	blocks := cps.FindBasicBlocks[*CodeBlockT[T]](top, makeCodeBlock[T])
+	blocks, headers := cps.FindLoopBlocks(top, makeCodeBlock[T])
 	for _, block := range blocks {
 		totalSize := 0
-		for call := block.start; ; call = call.Next[0] {
+		for call := block.Start; ; call = call.Next[0] {
 			insts, size := generator.GenerateCall(call)
 			cps.Push(&block.Instructions, insts)
 			totalSize += size
-			if call == block.end {
+			if call == block.End {
 				if call.Primop.Name() == "jump" {
 					block.hasJump = true
 				} else if 2 <= len(call.Next) {
@@ -56,7 +56,7 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 		}
 		block.size = totalSize
 	}
-	blocks = rotateLoops(blocks)
+	blocks = rotateLoops(blocks, headers)
 	for i, block := range blocks[1:] {
 		blocks[i].fallThrough = block
 	}
@@ -70,7 +70,7 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 			block.hasJump = false
 		} else if block.hasJump || block.hasBranch {
 			block.jumpSize = generator.JumpSize(
-				block.end,
+				block.End,
 				0,
 				nextOffsets(block, true))
 		}
@@ -81,7 +81,7 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 	for _, block := range blocks {
 		if block.hasJump || block.hasBranch {
 			block.jumpSize = generator.JumpSize(
-				block.end,
+				block.End,
 				block.offset+block.size,
 				nextOffsets(block, false))
 		}
@@ -93,7 +93,7 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 		if block.hasJump || block.hasBranch {
 			insts := block.Instructions
 			moreInsts := generator.GenerateJump(
-				block.end,
+				block.End,
 				block.offset+block.size,
 				nextOffsets(block, false),
 				block.jumpSize)
@@ -120,34 +120,16 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 // that ends with a jump gains nothing from this, as it would then need
 // a jump to the block that used to follow it.  If several blocks jump
 // back to the header, it goes after the last of them.  The first block,
-// the procedure's entry, stays first.
-func rotateLoops[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
-	loopHeaders := map[*CodeBlockT[T]]*CodeBlockT[T]{}
-	loopParents := map[*CodeBlockT[T]]*CodeBlockT[T]{}
-	headers := cps.FindLoopBlocks(
-		blocks,
-		func(block *CodeBlockT[T]) []*CodeBlockT[T] { return block.next },
-		func(block *CodeBlockT[T], loopHeader *CodeBlockT[T], loopParent *CodeBlockT[T], loopDepth int) {
-			loopHeaders[block] = loopHeader
-			loopParents[block] = loopParent
-		})
-	// Whether 'block' is in the loop whose header is 'header', either
-	// directly or in a loop inside it.
-	inLoop := func(block *CodeBlockT[T], header *CodeBlockT[T]) bool {
-		for loop := loopHeaders[block]; loop != nil; loop = loopParents[loop] {
-			if loop == header {
-				return true
-			}
-		}
-		return false
-	}
+// the procedure's entry, stays first.  'headers' are the loop headers among
+// 'blocks'.
+func rotateLoops[T any](blocks []*CodeBlockT[T], headers []*CodeBlockT[T]) []*CodeBlockT[T] {
 	for _, header := range headers {
 		if header == blocks[0] || !header.hasBranch {
 			continue
 		}
 		latch := -1
 		for i, block := range blocks {
-			if block != header && inLoop(block, header) && slices.Contains(block.next, header) {
+			if slices.Contains(header.BackEdges, block) {
 				latch = i
 			}
 		}
@@ -165,10 +147,10 @@ func rotateLoops[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
 }
 
 func nextOffsets[T any](block *CodeBlockT[T], useMax bool) []int {
-	call := block.end
+	call := block.End
 	targets := call.Next
 	if len(call.Next) == 0 {
-		targets = []*cps.CallNodeT{block.next[0].start}
+		targets = []*cps.CallNodeT{block.Next[0].Start}
 	}
 	offsets := make([]int, len(targets))
 	fallThrough := block.fallThrough
@@ -197,10 +179,7 @@ func setOffsets[T any](blocks []*CodeBlockT[T]) {
 }
 
 type CodeBlockT[T any] struct {
-	next     []*CodeBlockT[T] // the usual basic block fields
-	previous []*CodeBlockT[T]
-	start    *cps.CallNodeT
-	end      *cps.CallNodeT
+	cps.GenericLoopBlockT[*CodeBlockT[T]]
 
 	Instructions [][]T
 	size         int
@@ -215,32 +194,17 @@ func makeCodeBlock[T any]() *CodeBlockT[T] {
 	return &CodeBlockT[T]{}
 }
 
-func (block *CodeBlockT[T]) Initialize(start *cps.CallNodeT, end *cps.CallNodeT) {
-	block.start = start
-	block.end = end
-}
-
-func (block *CodeBlockT[T]) AddNext(rawNext cps.BasicBlockT) {
-	next := rawNext.(*CodeBlockT[T])
-	cps.Push(&block.next, next)
-	cps.Push(&next.previous, block)
-}
-
-func (block *CodeBlockT[T]) GetEnd() *cps.CallNodeT {
-	return block.end
-}
-
 func (block *CodeBlockT[T]) Offset() int {
 	return block.offset
 }
 
 func (block *CodeBlockT[T]) String() string {
-	return fmt.Sprintf("%s_%d", block.start.Name, block.start.Id)
+	return fmt.Sprintf("%s_%d", block.Start.Name, block.Start.Id)
 }
 
 func (block *CodeBlockT[T]) labelBlock() *CodeBlockT[T] {
 	if block.size == 0 && block.hasJump {
-		return block.next[0].labelBlock()
+		return block.Next[0].labelBlock()
 	}
 	return block
 }
@@ -259,5 +223,5 @@ func (block *CodeBlockT[T]) fallThroughBlock() *CodeBlockT[T] {
 }
 
 func (block *CodeBlockT[T]) LastCall() *cps.CallNodeT {
-	return block.end
+	return block.End
 }

@@ -171,9 +171,9 @@ func (finder *moveFinderT) jumpArguments() map[*cps.VariableT][]*cps.VariableT {
 	arguments := map[*cps.VariableT][]*cps.VariableT{}
 	for _, block := range finder.blocks {
 		for i, argument := range block.jumpArgs {
-			output := block.next[0].start.Outputs[i]
+			output := block.Next[0].Start.Outputs[i]
 			if argument != nil && regAlloc(argument).constant == nil &&
-				block.next[0].outputLink(i) != nil {
+				block.Next[0].outputLink(i) != nil {
 				arguments[output] = append(arguments[output], argument)
 			}
 		}
@@ -367,8 +367,8 @@ func (block *regBlockT) startLink(vart *cps.VariableT) *linkT {
 // moves are done there.  Otherwise the next block has no other
 // predecessors and the moves are done before its first call.
 func (finder *moveFinderT) findEdgeMoves(block *regBlockT) {
-	isJump := block.end.Primop.Name() == "jump"
-	for _, next := range block.next {
+	isJump := block.End.Primop.Name() == "jump"
+	for _, next := range block.Next {
 		moves := []RegMoveT{}
 		// This does not include the outputs of a JumpLambda, even if they are
 		// also live at the end of this block.  They are getting new values.
@@ -384,9 +384,9 @@ func (finder *moveFinderT) findEdgeMoves(block *regBlockT) {
 			}
 		}
 		if isJump {
-			finder.addMoves(block.end, true, append(moves, finder.findJumpMoves(block, next)...)...)
+			finder.addMoves(block.End, true, append(moves, finder.findJumpMoves(block, next)...)...)
 		} else {
-			finder.addMoves(next.start, false, moves...)
+			finder.addMoves(next.Start, false, moves...)
 		}
 	}
 }
@@ -407,8 +407,8 @@ func (finder *moveFinderT) findStores(block *regBlockT) {
 		if i != len(block.calls)-1 {
 			finder.addMoves(block.calls[i+1], false, stores...)
 		} else {
-			for _, next := range block.next {
-				finder.addMoves(next.start, false, stores...)
+			for _, next := range block.Next {
+				finder.addMoves(next.Start, false, stores...)
 			}
 		}
 	}
@@ -419,7 +419,7 @@ func (finder *moveFinderT) findStores(block *regBlockT) {
 func (finder *moveFinderT) findJumpMoves(block *regBlockT, next *regBlockT) []RegMoveT {
 	moves := []RegMoveT{}
 	for i, argument := range block.jumpArgs {
-		output := next.start.Outputs[i]
+		output := next.Start.Outputs[i]
 		link := next.outputLink(i)
 		if argument == nil || link == nil {
 			continue

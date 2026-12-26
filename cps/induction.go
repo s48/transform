@@ -48,7 +48,7 @@ func ReduceInductionVariables(top *CallNodeT) bool {
 			continue
 		}
 		for _, loop := range innermostLoops(proc) {
-			for i := range len(loop.lambda.Outputs) {
+			for i := range len(loop.Start.Outputs) {
 				induction := loop.findInduction(i)
 				if induction != nil {
 					for induction.findAndReduceLinear(proc) {
@@ -63,90 +63,33 @@ func ReduceInductionVariables(top *CallNodeT) bool {
 	return !top.IsSimplified()
 }
 
-// A loop: its jump lambda, the jumps to it, those from the loop's
-// blocks, which go back to the start of the loop, and the others, which
-// enter it, and the loop's blocks, including those of any loops in it.
-// A block's calls are those from its start, by way of each one's only
-// next call, to its end.  The blocks are in the order FindBasicBlocks
-// found them, in which a block comes after those that contain calls
-// that are its ancestors.  'depth' is the number of loops the loop is
-// in, counting itself, and 'isInnermost' is true if there are no loops
-// in it.
-type loopT struct {
-	lambda      *CallNodeT
-	entries     []*CallNodeT
-	backs       []*CallNodeT
-	blocks      []*inductBlockT
-	depth       int
-	isInnermost bool
-}
-
-// The loops in 'proc', a proc lambda, that have no loops in them, as
-// FindLoopBlocks finds them.
-func innermostLoops(proc *CallNodeT) []*loopT {
-	loops := []*loopT{}
+// The headers of the loops in 'proc', a proc lambda, that have no loops in
+// them, as FindLoopBlocks finds them.
+func innermostLoops(proc *CallNodeT) []*LoopBlockT {
+	loops := []*LoopBlockT{}
 	for _, loop := range findLoops(proc) {
-		if loop.isInnermost {
+		if len(loop.LoopChildren) == 0 {
 			loops = append(loops, loop)
 		}
 	}
 	return loops
 }
 
-// The loops in 'proc', a proc lambda, as FindLoopBlocks finds them.
-func findLoops(proc *CallNodeT) []*loopT {
-	blocks := FindBasicBlocks[*inductBlockT](proc, makeInductBlock)
-	outerLoops := util.NewSet[*inductBlockT]()
-	headers := FindLoopBlocks(
-		blocks,
-		func(block *inductBlockT) []*inductBlockT { return block.next },
-		func(block *inductBlockT, header *inductBlockT, parent *inductBlockT, depth int) {
-			block.header = header
-			if block == header {
-				block.parent = parent
-				block.depth = depth
-			}
-			if parent != nil {
-				outerLoops.Add(parent)
-			}
-		})
+// The headers of the loops in 'proc', a proc lambda, as FindLoopBlocks
+// finds them.
+func findLoops(proc *CallNodeT) []*LoopBlockT {
+	blocks, headers := FindLoopBlocks(proc, MakeLoopBlock)
 	for _, block := range blocks {
-		block.start.Block = nil
+		block.Start.Block = nil
 	}
-	loops := []*loopT{}
-	for _, header := range headers {
-		loopBlocks := []*inductBlockT{}
-		for _, block := range blocks {
-			if block.isInLoop(header) {
-				loopBlocks = append(loopBlocks, block)
-			}
-		}
-		entries := []*CallNodeT{}
-		backs := []*CallNodeT{}
-		for _, block := range header.previous {
-			if block.isInLoop(header) {
-				Push(&backs, block.end)
-			} else {
-				Push(&entries, block.end)
-			}
-		}
-		loops = append(loops, &loopT{
-			lambda:      header.start,
-			entries:     entries,
-			backs:       backs,
-			blocks:      loopBlocks,
-			depth:       header.depth,
-			isInnermost: !outerLoops.Contains(header),
-		})
-	}
-	return loops
+	return headers
 }
 
 // What is known about an induction variable while its loop is reduced.
 type inductionT struct {
-	loop       *loopT
+	loop       *LoopBlockT // the loop's header
 	variable   *VariableT
-	steps      []int64                 // the step on each of loop.backs
+	steps      []int64                 // the step on each of loop.BackEdges
 	increments util.SetT[*CallNodeT]   // the calls that add the steps
 	stepper    PrimopT                 // the primop of one of 'increments'
 	subtracts  bool                    // whether 'stepper' subtracts
@@ -193,16 +136,16 @@ func (linear *linearT) coefficient() int64 {
 // The loop lambda's i'th parameter as an induction variable, or nil if
 // it isn't one: each jump back passes it plus or minus a literal, or
 // passes it unchanged, and at least one doesn't pass it unchanged.
-func (loop *loopT) findInduction(i int) *inductionT {
-	vart := loop.lambda.Outputs[i]
+func (loop *LoopBlockT) findInduction(i int) *inductionT {
+	vart := loop.Start.Outputs[i]
 	induction := &inductionT{
 		loop:       loop,
 		variable:   vart,
-		steps:      make([]int64, len(loop.backs)),
+		steps:      make([]int64, len(loop.BackEdges)),
 		increments: util.NewSet[*CallNodeT](),
 	}
-	for j, back := range loop.backs {
-		arg := back.InputVariable(i + 1)
+	for j, back := range loop.BackEdges {
+		arg := back.End.InputVariable(i + 1)
 		if arg == nil {
 			return nil // a literal
 		}
@@ -354,13 +297,13 @@ func (induction *inductionT) isLoopInvariant(node NodeT) bool {
 // binds the loop lambda, which is the loop lambda's parent.  Such a
 // variable doesn't change in the loop and is in scope just before that
 // call.
-func (loop *loopT) isBoundOutside(node NodeT) bool {
+func (loop *LoopBlockT) isBoundOutside(node NodeT) bool {
 	switch node := node.(type) {
 	case *LiteralNodeT:
 		return true
 	case *ReferenceNodeT:
 		binder := node.Variable.Binder
-		return binder == nil || !isAncestor(binder, loop.lambda.Parent())
+		return binder == nil || !isAncestor(binder, loop.Start.Parent())
 	}
 	return false
 }
@@ -388,7 +331,7 @@ func (induction *inductionT) linearVariable(vart *VariableT) *linearT {
 		return &linearT{value: 1}
 	}
 	binder := vart.Binder
-	if binder == nil || !isAncestor(binder, induction.loop.lambda) {
+	if binder == nil || !isAncestor(binder, induction.loop.Start) {
 		return &linearT{}
 	}
 	linear, isKnown := induction.linears[vart]
@@ -476,7 +419,7 @@ func combine(op ExpressionT, x *linearT, y *linearT) *linearT {
 // value are copied, with i replaced by the value that the jump passes for
 // it, and their result is passed for p.
 //
-// Each jump back, loop.backs[j], passes i + s for i, where s is
+// Each jump back, loop.BackEdges[j].End, passes i + s for i, where s is
 // induction.steps[j]: s is negative if the jump passes i minus a literal
 // and zero if it passes i unchanged.  The jump passes p's next value,
 // which it computes from p's current value by adding x*s to it, using a
@@ -497,7 +440,7 @@ func combine(op ExpressionT, x *linearT, y *linearT) *linearT {
 //
 // A jump back with s = 0 passes p unchanged.
 func (induction *inductionT) reduce(
-	loop *loopT,
+	loop *LoopBlockT,
 	target *CallNodeT,
 	coefficient int64,
 	aIndex int,
@@ -506,16 +449,16 @@ func (induction *inductionT) reduce(
 ) {
 	value := target.Outputs[0]
 	param := MakeVariable(value.Name, value.Type, value.Source)
-	param.Binder = loop.lambda
-	loop.lambda.Outputs = append(loop.lambda.Outputs, param)
-	inductionIndex := slices.Index(loop.lambda.Outputs, induction.variable)
+	param.Binder = loop.Start
+	loop.Start.Outputs = append(loop.Start.Outputs, param)
+	inductionIndex := slices.Index(loop.Start.Outputs, induction.variable)
 	chain := induction.chain(target)
 	if induction.reduced == nil || len(chain) < len(induction.reduced.chain) {
 		induction.reduced = &reducedT{param, chain, coefficient}
 	}
-	for _, entry := range loop.entries {
-		start := entry.Inputs[inductionIndex+1]
-		addJumpInput(entry, MakeReferenceNode(induction.copyChain(chain, start, entry)))
+	for _, entry := range loop.Entries {
+		start := entry.End.Inputs[inductionIndex+1]
+		addJumpInput(entry.End, MakeReferenceNode(induction.copyChain(chain, start, entry.End)))
 	}
 	stepper := target.Primop
 	var bType types.Type
@@ -533,10 +476,10 @@ func (induction *inductionT) reduce(
 		}
 		bType = value.Type
 	}
-	for j, back := range loop.backs {
+	for j, back := range loop.BackEdges {
 		step := induction.steps[j]
 		if step == 0 {
-			addJumpInput(back, MakeReferenceNode(param))
+			addJumpInput(back.End, MakeReferenceNode(param))
 			continue
 		}
 		literal := MakeLiteral(constant.MakeInt64(coefficient*step), bType)
@@ -547,8 +490,8 @@ func (induction *inductionT) reduce(
 		output := copyVariable(value)
 		stepped := MakeCall(stepper, []*VariableT{output}, inputs...)
 		stepped.source = target.source
-		InsertCallParent(back, stepped)
-		addJumpInput(back, MakeReferenceNode(output))
+		InsertCallParent(back.End, stepped)
+		addJumpInput(back.End, MakeReferenceNode(output))
 	}
 	for _, ref := range slices.Clone(value.Refs) {
 		ReplaceInput(ref, MakeReferenceNode(param))
@@ -618,57 +561,4 @@ func addJumpInput(jump *CallNodeT, node NodeT) {
 	jump.Inputs = append(jump.Inputs, nil)
 	AttachInput(jump, len(jump.Inputs)-1, node)
 	MarkChanged(jump)
-}
-
-//----------------------------------------------------------------
-// Our own block type for finding loops.
-
-type inductBlockT struct {
-	// the usual basic-block fields
-	start    *CallNodeT
-	end      *CallNodeT
-	next     []*inductBlockT
-	previous []*inductBlockT
-	// The header of the innermost loop that the block is in, or nil if
-	// it is in none.
-	header *inductBlockT
-	// Only for headers: the header of the next outer loop, or nil if
-	// there is none, and the number of loops the header's loop is in,
-	// counting itself.
-	parent *inductBlockT
-	depth  int
-}
-
-// Whether 'block' is in the loop whose header is 'header', directly or
-// in a loop in it.
-func (block *inductBlockT) isInLoop(header *inductBlockT) bool {
-	for loop := block.header; loop != nil; loop = loop.parent {
-		if loop == header {
-			return true
-		}
-	}
-	return false
-}
-
-func makeInductBlock() *inductBlockT {
-	return &inductBlockT{}
-}
-
-func (block *inductBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
-	block.start = start
-	block.end = end
-}
-
-func (block *inductBlockT) AddNext(rawNext BasicBlockT) {
-	next := rawNext.(*inductBlockT)
-	block.next = append(block.next, next)
-	next.previous = append(next.previous, block)
-}
-
-func (block *inductBlockT) GetEnd() *CallNodeT {
-	return block.end
-}
-
-func compareInductBlocks(a, b *inductBlockT) int {
-	return compareIds(a.start, b.start)
 }

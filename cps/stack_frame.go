@@ -32,15 +32,10 @@ import (
 )
 
 func AddStackFrames(proc *CallNodeT, frameType types.Type) {
-	blocks := FindBasicBlocks[*frameBlockT](proc, makeFrameBlock)
-
-	loopHeaders := FindLoopBlocks(
-		blocks,
-		func(block *frameBlockT) []*frameBlockT { return block.next },
-		setBlockLoop)
+	blocks, loopHeaders := FindLoopBlocks(proc, makeFrameBlock)
 
 	//	for _, loop := range loopHeaders {
-	//		fmt.Printf("loop: %s %d (%s)", loop, loop.loopDepth, loop.loopParent)
+	//		fmt.Printf("loop: %s %d (%s)", loop, loop.LoopDepth, loop.LoopParent)
 	//		for block := range loop.loopBlocks {
 	//			fmt.Printf(" %s", block)
 	//		}
@@ -60,10 +55,10 @@ func AddStackFrames(proc *CallNodeT, frameType types.Type) {
 	// Add a cell for each loop's saved frame pointer.
 	for _, header := range loopHeaders {
 		outerFrameVar := procFrameVar
-		if header.loopParent != nil {
-			outerFrameVar = header.loopParent.frameVar
+		if header.LoopParent != nil {
+			outerFrameVar = header.LoopParent.frameVar
 		}
-		header.frameVar = addFramePush(header.start, outerFrameVar)
+		header.frameVar = addFramePush(header.Start, outerFrameVar)
 		insertCall(makeCellCall, "makeCell", header.frameVar)
 	}
 
@@ -72,7 +67,7 @@ func AddStackFrames(proc *CallNodeT, frameType types.Type) {
 	}
 
 	for _, block := range blocks {
-		block.start.Block = nil
+		block.Start.Block = nil
 	}
 
 	// fmt.Printf("======== frames ========\n")
@@ -81,51 +76,18 @@ func AddStackFrames(proc *CallNodeT, frameType types.Type) {
 }
 
 type frameBlockT struct {
-	start    *CallNodeT
-	end      *CallNodeT
-	next     []*frameBlockT
-	previous []*frameBlockT
+	GenericLoopBlockT[*frameBlockT]
 
-	loopHeader *frameBlockT // nil if not in a loop
-	loopDepth  int
-
-	// Only loop headers have these.
-	loopParent *frameBlockT // outer loop, if any
-	frameVar   *VariableT
+	// Only loop headers have this.
+	frameVar *VariableT
 }
 
 func makeFrameBlock() *frameBlockT {
 	return &frameBlockT{}
 }
 
-func (block *frameBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
-	block.start = start
-	block.end = end
-}
-
-func (block *frameBlockT) AddNext(rawNext BasicBlockT) {
-	next := rawNext.(*frameBlockT)
-	Push(&block.next, next)
-	Push(&next.previous, block)
-}
-
-func (block *frameBlockT) GetEnd() *CallNodeT {
-	return block.end
-}
-
 func (block *frameBlockT) String() string {
-	return fmt.Sprintf("%s_%d", block.start.Name, block.start.Id)
-}
-
-func setBlockLoop(
-	block *frameBlockT,
-	loopHeader *frameBlockT,
-	loopParent *frameBlockT,
-	loopDepth int) {
-
-	block.loopHeader = loopHeader
-	block.loopParent = loopParent
-	block.loopDepth = loopDepth
+	return fmt.Sprintf("%s_%d", block.Start.Name, block.Start.Id)
 }
 
 // How primops tell us that they do stack allocation.
@@ -144,12 +106,12 @@ func IsStackAllocator(rawPrimop PrimopT) bool {
 
 func addStackFrameRefs(block *frameBlockT, procFrameVar *VariableT) {
 	var frameVar *VariableT
-	if block.loopHeader == nil {
+	if block.LoopHeader == nil {
 		frameVar = procFrameVar
 	} else {
-		frameVar = block.loopHeader.frameVar
+		frameVar = block.LoopHeader.frameVar
 	}
-	for call := block.start; call != block.end; call = call.Next[0] {
+	for call := block.Start; call != block.End; call = call.Next[0] {
 		for _, node := range call.Inputs {
 			if IsProcLambdaNode(node) {
 				AddStackFrames(node.(*CallNodeT), CellContentsType(frameVar))
@@ -159,20 +121,20 @@ func addStackFrameRefs(block *frameBlockT, procFrameVar *VariableT) {
 			addFrameInput(call, frameVar)
 		}
 	}
-	if len(block.end.Next) == 2 {
-		for _, next := range block.next {
-			if next.loopHeader != block.loopHeader {
-				addFramePop(next.start, frameVar)
+	if len(block.End.Next) == 2 {
+		for _, next := range block.Next {
+			if next.LoopHeader != block.LoopHeader {
+				addFramePop(next.Start, frameVar)
 			}
 		}
-	} else if len(block.end.Next) == 0 {
-		end := block.end
+	} else if len(block.End.Next) == 0 {
+		end := block.End
 		switch end.Primop.Name() {
 		case "return":
 			addFramePop(end, procFrameVar)
 		case "jump":
-			target := block.next[0]
-			if target.loopDepth < block.loopDepth || target == block.loopHeader {
+			target := block.Next[0]
+			if target.LoopDepth < block.LoopDepth || target == block.LoopHeader {
 				addFramePop(end, jumpFrameVar(block, target))
 			}
 		default:
@@ -198,12 +160,12 @@ func addFramePush(call *CallNodeT, outerFrameVar *VariableT) *VariableT {
 }
 
 func jumpFrameVar(from *frameBlockT, to *frameBlockT) *VariableT {
-	// fmt.Printf("jump from %s(%d) to %s(%d)\n", from, from.loopDepth, to, to.loopDepth)
-	delta := from.loopDepth - to.loopDepth
+	// fmt.Printf("jump from %s(%d) to %s(%d)\n", from, from.LoopDepth, to, to.LoopDepth)
+	delta := from.LoopDepth - to.LoopDepth
 	for ; 0 < delta; delta-- {
-		from = from.loopHeader.loopParent
+		from = from.LoopHeader.LoopParent
 	}
-	return from.loopHeader.frameVar
+	return from.LoopHeader.frameVar
 }
 
 func addFramePop(call *CallNodeT, frameVar *VariableT) {

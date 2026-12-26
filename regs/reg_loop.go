@@ -66,12 +66,12 @@ func (block *regBlockT) walkVars(reference func(*cps.VariableT), bind func(*cps.
 // whose values are used.
 func (block *regBlockT) liveOut() util.SetT[*cps.VariableT] {
 	result := util.NewSet[*cps.VariableT]()
-	for _, next := range block.next {
+	for _, next := range block.Next {
 		result.AddSet(next.liveIn)
 	}
 	for i, argument := range block.jumpArgs {
-		target := block.next[0]
-		if argument != nil && target.liveOutputs.Contains(target.start.Outputs[i]) {
+		target := block.Next[0]
+		if argument != nil && target.liveOutputs.Contains(target.Start.Outputs[i]) {
 			result.Add(argument)
 		}
 	}
@@ -132,19 +132,20 @@ func findLiveIn(blocks []*regBlockT) {
 
 // True if this is an output of the JumpLambda that starts the block.
 func (block *regBlockT) isOutput(vart *cps.VariableT) bool {
-	return block.start.CallType == cps.JumpLambda &&
-		slices.Contains(block.start.Outputs, vart)
+	return block.Start.CallType == cps.JumpLambda &&
+		slices.Contains(block.Start.Outputs, vart)
 }
 
-// Finds the loops and makes the links for variables that are live in a
-// loop but not referenced in it.  These are treated as being outside the
-// loop, as they are the concern of the code around it.
+// Finds the loops among 'blocks' whose headers are 'headers', as
+// cps.FindLoops returns them, and makes the links for variables that are
+// live in a loop but not referenced in it.  These are treated as being
+// outside the loop, as they are the concern of the code around it.
 //
 // Any variable that is live in a loop and not bound in it is live at the
 // loop's header and throughout the loop.
 
-func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT) {
-	for _, loop := range findRegLoops(blocks) {
+func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT, headers []*regBlockT) {
+	for _, loop := range findRegLoops(blocks, headers) {
 		for _, vart := range sortedVars(maps.Keys(loop.header.liveIn)) {
 			if loop.referenced.Contains(vart) || loop.parent.link(vart) != nil {
 				continue
@@ -158,42 +159,25 @@ func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT) {
 	}
 }
 
-// Returns the loops with outer loops before inner ones.
-func findRegLoops(blocks []*regBlockT) []*regLoopT {
+// Returns the loops among 'blocks' whose headers are 'headers', with outer
+// loops before inner ones.  Each header in 'headers' comes before those of
+// the loops in its loop.
+func findRegLoops(blocks []*regBlockT, headers []*regBlockT) []*regLoopT {
 	loops := map[*regBlockT]*regLoopT{}
-	parents := map[*regLoopT]*regBlockT{}
-	getLoop := func(header *regBlockT) *regLoopT {
-		loop := loops[header]
-		if loop == nil {
-			loop = &regLoopT{
-				header:     header,
-				referenced: util.NewSet[*cps.VariableT](),
-				links:      map[*cps.VariableT]*linkT{},
-			}
-			loops[header] = loop
-		}
-		return loop
-	}
-	headers := cps.FindLoopBlocks(
-		blocks,
-		func(block *regBlockT) []*regBlockT { return block.next },
-		func(block *regBlockT, header *regBlockT, parent *regBlockT, depth int) {
-			if header == nil {
-				return
-			}
-			block.loop = getLoop(header)
-			if header == block {
-				block.loop.loopDepth = depth
-				parents[block.loop] = parent
-			}
-		})
 	result := []*regLoopT{}
 	for _, header := range headers {
-		loop := loops[header]
-		loop.parent = loops[parents[loop]] // nil if there is no parent
+		loop := &regLoopT{
+			header:     header,
+			parent:     loops[header.LoopParent], // nil if there is no parent
+			loopDepth:  header.LoopDepth,
+			referenced: util.NewSet[*cps.VariableT](),
+			links:      map[*cps.VariableT]*linkT{},
+		}
+		loops[header] = loop
 		cps.Push(&result, loop)
 	}
 	for _, block := range blocks {
+		block.loop = loops[block.LoopHeader] // nil if not in a loop
 		for loop := block.loop; loop != nil; loop = loop.parent {
 			cps.Push(&loop.blocks, block)
 			block.walkVars(

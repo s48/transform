@@ -32,7 +32,7 @@ func TestConstantInRegister(t *testing.T) {
 	checkAllocation(t, alloc)
 	regMoves, frame := alloc.findMoves([]*regBlockT{block})
 	// It is loaded right after where it is bound, and stays in a register.
-	use := ReferenceRegister(c, block.end.Inputs[0])
+	use := ReferenceRegister(c, block.End.Inputs[0])
 	expected := []RegMoveT{{RegLocationT{Constant: regAlloc(c).constant}, RegLocationT{Register: use}}}
 	moves := regMoves[block.calls[1]]
 	if len(regMoves) != 1 || moves == nil || !slices.Equal(moves.Before, expected) ||
@@ -52,9 +52,9 @@ func TestConstantLoaded(t *testing.T) {
 	if Register(c) != nil {
 		t.Errorf("constant should not be loaded where it is bound")
 	}
-	use := ReferenceRegister(c, block.end.Inputs[0])
+	use := ReferenceRegister(c, block.End.Inputs[0])
 	expected := []RegMoveT{{RegLocationT{Constant: regAlloc(c).constant}, RegLocationT{Register: use}}}
-	moves := regMoves[block.end]
+	moves := regMoves[block.End]
 	if frame.NumSlots != 0 || len(regMoves) != 1 || moves == nil ||
 		!slices.Equal(moves.Before, expected) {
 		t.Errorf("wrong moves")
@@ -84,9 +84,9 @@ func TestConstantArguments(t *testing.T) {
 	checkAllocation(t, alloc)
 	regMoves, frame := alloc.findMoves(blocks)
 	// The constants are loaded directly into p's register at the jumps.
-	pRegister := RegLocationT{Register: ReferenceRegister(p, blocks[3].end.Inputs[0])}
+	pRegister := RegLocationT{Register: ReferenceRegister(p, blocks[3].End.Inputs[0])}
 	for i, constant := range []*cps.VariableT{c, d} {
-		jump := blocks[i+1].end
+		jump := blocks[i+1].End
 		expected := []RegMoveT{{RegLocationT{Constant: regAlloc(constant).constant}, pRegister}}
 		moves := regMoves[jump]
 		// Either before the jump or as part of it.
