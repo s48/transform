@@ -18,7 +18,7 @@ import (
 	"github.com/s48/transform/util"
 )
 
-const maxInlineCalls = 12
+const maxInlineCalls = 16
 const maxInlineProcCalls = 2
 
 // Whether 'proc' is small enough to be inlined.
