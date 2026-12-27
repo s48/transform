@@ -56,7 +56,8 @@ type searchLinkT struct {
 //   - empty paths come first
 //   - paths with a constant's link come last
 //   - paths whose shallowest link is in a deeper loop come first
-//   - shorter paths, in program points, come first
+//   - shorter paths, in program points plus any extra length of their
+//     links, come first
 //
 // Values too large for their fields are clamped, which can only make
 // leaves that differ beyond that point equal.
@@ -71,7 +72,7 @@ const (
 // The priority of the path that goes through 'parent', if it is non-nil,
 // to 'link'.  Empty paths have priority zero.
 func pathPriority(link *linkT, parent *searchLinkT) int {
-	depth := link.liveRange.size()
+	depth := link.liveRange.size() + link.extraLength
 	loopDepth := min(link.loopDepth, maxLoopDepth)
 	priority := notDirectBit
 	if parent != nil {

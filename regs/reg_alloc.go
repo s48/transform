@@ -250,6 +250,9 @@ type linkT struct {
 	fixedUses []fixedUseT
 	searches  []*searchT // searches that may be using this link
 	loopDepth int        // depth of the innermost loop containing the link
+	// Added to the link's length when ordering searches, to have paths
+	// through it merged later.
+	extraLength int
 }
 
 // The value is moved to 'register' as part of 'call'.
@@ -400,6 +403,10 @@ type regBlockT struct {
 	endLinks    map[*cps.VariableT]*linkT     // links live at the end of the block
 	inputSpecs  [][]*cps.RegUseSpecT          // cached for each call in the block
 	outputSpecs [][]*cps.RegUseSpecT
+	// Added to the length of each link in the block when ordering
+	// searches.  It is nonzero if the block is on a path that goes from
+	// just before a loop to just after it without entering it.
+	bypassLength int
 }
 
 // liveLinkT represents a live variable during the bottom-up scan
@@ -623,7 +630,7 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 	// Sort the variables to get deterministic behavior.
 	for _, vart := range sortedVars(maps.Keys(block.liveOut())) {
 		if block.loop.link(vart) == nil {
-			link := alloc.makeLink(vart, block.loop.depth())
+			link := alloc.makeBlockLink(block, vart)
 			block.liveLinks[vart] = &liveLinkT{endIndex: block.endIndex, link: link}
 			block.endLinks[vart] = link
 		}
@@ -654,7 +661,7 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 				// A source link, not an anchor, as this does not have to be in
 				// a register.  A constant can be loaded when it is needed and
 				// a value in a fixed register is moved out of it.
-				link := alloc.makeLink(vart, block.loop.depth())
+				link := alloc.makeBlockLink(block, vart)
 				link.liveRange.add(intervalT{start, end})
 				link.source = &RegLocationT{Register: spec.Fixed, Constant: regAlloc(vart).constant}
 				if spec.Fixed != nil {
@@ -681,7 +688,7 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 				cps.Push(&fixedInputs, vart)
 				cps.Push(&fixedRegisters, spec.Fixed)
 				if block.liveLinks[vart] == nil {
-					link := alloc.makeLink(vart, block.loop.depth())
+					link := alloc.makeBlockLink(block, vart)
 					block.liveLinks[vart] = &liveLinkT{endIndex: lateIndex, link: link}
 				}
 				alloc.addPreference(block, block.liveLinks[vart].link, spec.Fixed)
@@ -701,7 +708,7 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 			for _, index := range input.argIndexes {
 				addUse(vart, call.Inputs[index], link)
 			}
-			connectLink := alloc.makeLink(vart, block.loop.depth())
+			connectLink := alloc.makeBlockLink(block, vart)
 			joinLinks(connectLink, link)
 			block.liveLinks[vart] = &liveLinkT{endIndex: start, link: connectLink}
 		}
@@ -741,6 +748,13 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 func (alloc *allocatorT) makeLink(vart *cps.VariableT, loopDepth int) *linkT {
 	link := &linkT{id: nextLinkId(), variable: vart, loopDepth: loopDepth}
 	alloc.unchainedLinks.Add(link)
+	return link
+}
+
+// A link for a variable in 'block'.
+func (alloc *allocatorT) makeBlockLink(block *regBlockT, vart *cps.VariableT) *linkT {
+	link := alloc.makeLink(vart, block.loop.depth())
+	link.extraLength = block.bypassLength
 	return link
 }
 

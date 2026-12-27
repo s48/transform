@@ -143,9 +143,13 @@ func (block *regBlockT) isOutput(vart *cps.VariableT) bool {
 //
 // Any variable that is live in a loop and not bound in it is live at the
 // loop's header and throughout the loop.
+//
+// This also marks the blocks on paths that go from just before each loop
+// to just after it without entering it.
 
 func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT, headers []*regBlockT) {
 	for _, loop := range findRegLoops(blocks, headers) {
+		alloc.markBypasses(loop)
 		for _, vart := range sortedVars(maps.Keys(loop.header.liveIn)) {
 			if loop.referenced.Contains(vart) || loop.parent.link(vart) != nil {
 				continue
@@ -157,6 +161,74 @@ func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT, headers []*regBlockT
 			loop.links[vart] = link
 		}
 	}
+}
+
+// Marks the blocks on paths that go from just before the loop to just
+// after it without entering it, as when a test before a loop skips it.
+// A variable that is live across the loop but not referenced in it has a
+// link that covers the whole loop.  A path around an outer loop through
+// these blocks avoids that link, and so may be much shorter, which would
+// have it merged before the paths of variables that are used in the loop.
+// The links in these blocks are given more length than any path has, so
+// that their paths are merged after the others.
+//
+// The path to the loop splits off at a block that has another next block,
+// which starts the bypass.  Both paths may go through blocks with only one
+// previous and one next block, as may the path that leaves the loop for
+// the block where the bypass ends.
+
+func (alloc *allocatorT) markBypasses(loop *regLoopT) {
+	inLoop := util.NewSet(loop.blocks...)
+	for _, entry := range loop.header.Previous {
+		if inLoop.Contains(entry) {
+			continue
+		}
+		toLoop := loop.header
+		split := entry
+		for len(split.Next) == 1 && len(split.Previous) == 1 {
+			toLoop = split
+			split = split.Previous[0]
+		}
+		for _, next := range split.Next {
+			if next == toLoop {
+				continue
+			}
+			bypass := []*regBlockT{}
+			block := next
+			for len(block.Previous) == 1 && len(block.Next) == 1 && !inLoop.Contains(block) {
+				cps.Push(&bypass, block)
+				block = block.Next[0]
+			}
+			// 'block' is where the path from 'next' ends, as it is in the loop
+			// or has more than one previous or next block.  The path is a
+			// bypass if it has blocks and it rejoins the code after the loop:
+			// 'block' is outside the loop and is also reached from the loop,
+			// through a previous block other than the path's last one.
+			// Otherwise the path goes somewhere that the loop does not, such
+			// as a return.
+			if len(bypass) == 0 || inLoop.Contains(block) ||
+				!slices.ContainsFunc(block.Previous, func(previous *regBlockT) bool {
+					return previous != bypass[len(bypass)-1] && leavesLoop(previous, inLoop)
+				}) {
+				continue
+			}
+			for _, block := range bypass {
+				block.bypassLength = alloc.numProgramPoints
+			}
+		}
+	}
+}
+
+// True if 'block' is in the loop whose blocks are 'inLoop', or is reached
+// from it through blocks that have only one previous block.
+func leavesLoop(block *regBlockT, inLoop util.SetT[*regBlockT]) bool {
+	for !inLoop.Contains(block) {
+		if len(block.Previous) != 1 {
+			return false
+		}
+		block = block.Previous[0]
+	}
+	return true
 }
 
 // Returns the loops among 'blocks' whose headers are 'headers', with outer
