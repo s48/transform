@@ -21,12 +21,14 @@
 // A call that reads memory, and has no other side effects, is moved if
 // nothing in the loop writes, so that it reads the same values each
 // time around.  Reading may fault, as a read through a nil pointer
-// does, so a read is moved only if the loop would have done it: it must
-// be done on every iteration, and it is done only if the loop's body is
-// done at least once.  The reads in the loop's header are done whenever
-// the loop starts.  Those in the rest of the loop are moved only from
-// the blocks that each iteration goes through before it ends, and are
-// guarded by a copy of the header's test (see addGuard).
+// does, so a read is moved only if the loop would have done it whenever
+// it is entered: the read must be in a block that every iteration goes
+// through, the first included, and the call that binds the loop lambda
+// must be just before the loop's only entry, so that the moved read is
+// done only when the loop is entered.  A loop whose test is in its
+// header leaves before its body, so only the header's reads move.
+// Rotating loops (see rotate_loop.go) puts the test at the bottom, after the
+// body, and then the body's reads move too.
 //
 // The loops in a procedure are done from the most deeply nested
 // outward, so that a call moved out of a loop that is in another loop
@@ -74,26 +76,16 @@ func HoistLoopInvariants(top *CallNodeT) bool {
 	return !top.IsSimplified()
 }
 
-// What is known about guarding the reads moved out of a loop.
-type guardT int
-
-const (
-	guardNotNeeded  guardT = iota // no read has been moved from after the header
-	guardMade                     // the guard is in place
-	guardImpossible               // the loop doesn't have the guard's shape
-)
-
 // Moves the calls in the loop's blocks that can be done once, before the
 // loop, to just before the call that binds the loop lambda.  Calls
 // without side effects move from any of the blocks.  If nothing in the
-// loop writes, reads move too: those in the header as they are, and
-// those in the other blocks that every iteration goes through into a
-// guard, a copy of the header's test, which addGuard makes when the
-// first of them moves.  If it can't make the guard, those reads stay.
-// The blocks are walked in order, header first, each from its start to
-// its end, so a call is reached after any calls in the loop that bind
-// its inputs, which are its ancestors.  If those have been moved, its
-// inputs are now bound outside and it can move too.
+// loop writes, reads move from the blocks that every iteration goes
+// through, if the binding call is just before the loop's only entry or
+// can be moved there (see bindAtEntry), which is done when the first of
+// them moves.  The blocks are walked in order, header first, each from
+// its start to its end, so a call is reached after any calls in the loop
+// that bind its inputs, which are its ancestors.  If those have been
+// moved, its inputs are now bound outside and it can move too.
 func (loop *LoopBlockT) hoistInvariants() {
 	binder := loop.Start.Parent()
 	readsMove := !loop.writesState()
@@ -101,7 +93,8 @@ func (loop *LoopBlockT) hoistInvariants() {
 	if readsMove {
 		everyIteration = loop.everyIterationBlocks()
 	}
-	guard := guardNotNeeded
+	atEntryKnown := false
+	atEntry := false
 	for _, block := range loop.LoopBlocks {
 		call := block.Start
 		for call != block.End {
@@ -109,13 +102,12 @@ func (loop *LoopBlockT) hoistInvariants() {
 			if loop.isInvariant(call) {
 				moveCall(call, binder)
 			} else if readsMove && everyIteration.Contains(block) && loop.isInvariantRead(call) {
-				if block == loop {
+				if !atEntryKnown {
+					atEntry = loop.bindAtEntry()
+					atEntryKnown = true
+				}
+				if atEntry {
 					moveCall(call, binder)
-				} else {
-					guard = loop.needGuard(guard)
-					if guard == guardMade {
-						moveCall(call, binder)
-					}
 				}
 			}
 			call = next
@@ -170,19 +162,16 @@ func (loop *LoopBlockT) writesState() bool {
 	return false
 }
 
-// The loop's blocks that every iteration goes through before it ends.
-// An iteration ends by going back to the header, or by leaving the loop
-// from a block other than the header, by going to a block outside it or
-// by going nowhere, as a return does.  The blocks are those that
-// dominate each block in which an iteration can end.  The header is one
-// of them.  Leaving the loop from the header ends no iteration, as it
-// happens before the iteration's body.
+// The loop's blocks that every iteration goes through before it ends,
+// so that each of them is done whenever the loop is entered.  An
+// iteration ends by going back to the header or by leaving the loop, by
+// going to a block outside it or by going nowhere, as a return does.
+// The blocks are those that dominate each block in which an iteration
+// can end.  The header is one of them, and if the header can leave the
+// loop, it is the only one.
 func (loop *LoopBlockT) everyIterationBlocks() util.SetT[*LoopBlockT] {
 	ends := append([]*LoopBlockT{}, loop.BackEdges...)
 	for _, block := range loop.LoopBlocks {
-		if block == loop {
-			continue
-		}
 		leaves := len(block.Next) == 0
 		for _, next := range block.Next {
 			if !IsInLoop(next, loop) {
@@ -224,178 +213,29 @@ func dominates(dominator *LoopBlockT, block *LoopBlockT) bool {
 	}
 }
 
-// Puts a copy of the loop's first test just before the call that binds
-// the loop lambda, so that the calls moved to just before that call are
-// done only if the loop's body is done at least once.  Returns
-// guardMade if it made the guard, and guardImpossible, changing nothing,
-// if the loop doesn't have the shape this needs.  If 'guardStatus'
-// isn't guardNotNeeded, the guard has already been made or found to be
-// impossible, and this returns 'guardStatus'.
-//
-// The header must end with a test with two arms, one of which goes on in
-// the loop and the other of which leaves it.  The loop lambda must be
-// bound by a letrec, and the loop must have only one entry, a jump to
-// the loop lambda.  The test's inputs must be literals, the loop
-// lambda's parameters, or variables bound outside the letrec.  The
-// leaving arm may use the loop lambda's parameters, but nothing else
-// bound in the loop lambda, nor the loop lambda's own variable.
-//
-// If the entry doesn't follow the letrec, the letrec is first moved to
-// just before the entry, which is in the letrec's body, as the entry
-// jumps to the lambda that the letrec binds.  Everything that the loop
-// lambda uses is in scope there too.  This is done only if the letrec
-// binds nothing but the loop lambda, as the letrec's body might use
-// another lambda that it binds somewhere other than in the entry.
-//
-// The leaving arm becomes the body of a new jump lambda, bound by a let
-// just before the letrec, whose parameters stand for the loop lambda's
-// parameters that the arm uses, and the arm is replaced by a jump to it.
-// The copy of the test, after the let, has the jump's arguments in
-// place of the loop lambda's parameters.  Its arm that goes on in the
-// loop is the letrec, and its other arm jumps to the new lambda with the
-// jump's arguments.  For a loop lambda L with parameters i and s:
-//
-//	(letrec ((L (lambda (i s) (if (< i n) <body> <leave using s>))))
-//	  (jump L 0 0))
-//
-// becomes
-//
-//	(let ((exit (lambda (s2) <leave using s2>)))
-//	  (if (< 0 n)
-//	      (letrec ((L (lambda (i s) (if (< i n) <body> (jump exit s)))))
-//	        (jump L 0 0))
-//	      (jump exit 0)))
-func (loop *LoopBlockT) needGuard(guardStatus guardT) guardT {
-	if guardStatus != guardNotNeeded {
-		return guardStatus
-	}
-	lambda := loop.Start
-	binder := lambda.Parent()
-	test := loop.End
-	loopVar := LambdaBinding(lambda)
-	if binder.Primop.Name() != "letrec" || loopVar == nil ||
-		len(test.Next) != 2 || len(loop.Entries) != 1 {
-		return guardImpossible
+// Whether the call that binds the loop lambda is just before the loop's
+// only entry, a jump to the loop lambda, so that a call moved to just
+// before it is done only when the loop is entered.  If the loop has one
+// entry that is elsewhere, the binding call is moved to just before it,
+// which is in the binding call's body, as the entry jumps to the lambda
+// that it binds.  Everything that the loop lambda uses is in scope there
+// too.  This is done only if the binding call binds nothing but the loop
+// lambda, as its body might use another lambda that it binds somewhere
+// other than in the entry.
+func (loop *LoopBlockT) bindAtEntry() bool {
+	binder := loop.Start.Parent()
+	if len(loop.Entries) != 1 {
+		return false
 	}
 	entry := loop.Entries[0].End
-	if entry.Primop.Name() != "jump" ||
-		!IsVarReferenceNode(entry.Inputs[0], loopVar) ||
-		(binder.Next[0] != entry && len(binder.Inputs) != 1) {
-		return guardImpossible
+	if binder.Next[0] == entry {
+		return true
 	}
-	// The header's Next blocks are those of the test's arms, in the same
-	// order.  Their Starts may no longer be the arms, as calls moved out of
-	// the loop may have been the arms' first calls.
-	leaveIndex := -1
-	for i, next := range loop.Next {
-		if !IsInLoop(next, loop) {
-			if leaveIndex != -1 {
-				return guardImpossible
-			}
-			leaveIndex = i
-		}
+	if len(binder.Inputs) != 1 {
+		return false
 	}
-	if leaveIndex == -1 {
-		return guardImpossible
-	}
-	leave := test.Next[leaveIndex]
-
-	// The arguments that the entry passes for each of the loop lambda's
-	// parameters.
-	arguments := map[*VariableT]NodeT{}
-	for i, param := range lambda.Outputs {
-		arguments[param] = entry.Inputs[i+1]
-	}
-	guardInputs := make([]NodeT, len(test.Inputs))
-	for i, input := range test.Inputs {
-		ref, isRef := input.(*ReferenceNodeT)
-		switch {
-		case isRef && arguments[ref.Variable] != nil:
-			guardInputs[i] = CopyNodeTree(arguments[ref.Variable])
-		case loop.isBoundOutside(input):
-			guardInputs[i] = CopyNodeTree(input)
-		default:
-			return guardImpossible
-		}
-	}
-
-	// The references in the leaving arm to the loop lambda's parameters.
-	paramRefs := map[*VariableT][]*ReferenceNodeT{}
-	usable := true
-	WalkCalls(leave, func(call *CallNodeT) {
-		for _, input := range call.Inputs {
-			ref, isRef := input.(*ReferenceNodeT)
-			if !isRef {
-				continue
-			}
-			vart := ref.Variable
-			switch {
-			case vart.Binder == lambda:
-				paramRefs[vart] = append(paramRefs[vart], ref)
-			case vart == loopVar:
-				usable = false
-			case vart.Binder != nil && isAncestor(vart.Binder, lambda) &&
-				!isAncestor(vart.Binder, leave):
-				usable = false
-			}
-		}
-	})
-	if !usable {
-		return guardImpossible
-	}
-
-	if binder.Next[0] != entry {
-		moveCall(binder, entry)
-	}
-
-	exitVar := MakeVariable("exit", nil)
-	exitParams := []*VariableT{}
-	jumpArgs := []NodeT{MakeReferenceNode(exitVar)}
-	guardArgs := []NodeT{MakeReferenceNode(exitVar)}
-	for _, param := range lambda.Outputs {
-		refs := paramRefs[param]
-		if len(refs) == 0 {
-			continue
-		}
-		exitParam := copyVariable(param)
-		exitParams = append(exitParams, exitParam)
-		for _, ref := range refs {
-			ReplaceInput(ref, MakeReferenceNode(exitParam))
-		}
-		jumpArgs = append(jumpArgs, MakeReferenceNode(param))
-		guardArgs = append(guardArgs, CopyNodeTree(arguments[param]))
-	}
-
-	exitLambda := MakeLambda("c", JumpLambda, exitParams)
-	DetachNext(leave)
-	AttachNext(exitLambda, leave)
-	AttachNext(test, makeJump(jumpArgs), leaveIndex)
-	MarkChanged(test)
-
-	letCall := MakeCall(LookupPrimop("let"), []*VariableT{exitVar})
-	letCall.Inputs = make([]NodeT, 1)
-	guard := MakeCall(test.Primop, nil, guardInputs...)
-	guard.Next = make([]*CallNodeT, 2)
-	guard.source = test.source
-	parent := binder.Parent()
-	index := binder.Index()
-	DetachNext(binder)
-	AttachNext(parent, letCall, index)
-	AttachLambda(letCall, 0, exitLambda)
-	AttachNext(letCall, guard)
-	AttachNext(guard, binder, 1-leaveIndex)
-	AttachNext(guard, makeJump(guardArgs), leaveIndex)
-	MarkChanged(parent)
-	MarkChanged(binder)
-	return guardMade
-}
-
-// A jump whose inputs are 'inputs': the jump lambda's variable and the
-// arguments.
-func makeJump(inputs []NodeT) *CallNodeT {
-	jump := MakeCall(LookupPrimop("jump"), nil, inputs...)
-	jump.Next = []*CallNodeT{}
-	return jump
+	moveCall(binder, entry)
+	return true
 }
 
 // Moves 'call', which has one next call, to just before 'before'.  The

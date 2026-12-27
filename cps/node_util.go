@@ -369,6 +369,61 @@ func copyVariable(oldVar *VariableT) *VariableT {
 	return newVar
 }
 
+// The Copy fields of 'vars', with nil for a nil variable.
+func copyVariables(vars []*VariableT) []*VariableT {
+	result := make([]*VariableT, len(vars))
+	for i, vart := range vars {
+		if vart != nil {
+			result[i] = vart.Copy
+		}
+	}
+	return result
+}
+
+// A copy of 'call', which is not a lambda and has no lambdas as inputs,
+// without its next calls.  References to variables with a Copy are to
+// the copy, and the outputs' copies are in their Copy fields.
+func copyOneCall(call *CallNodeT) *CallNodeT {
+	inputs := make([]NodeT, len(call.Inputs))
+	for i, input := range call.Inputs {
+		inputs[i] = CopyNodeTree(input)
+	}
+	outputs := copyVariables(call.Outputs)
+	copied := MakeCall(call.Primop, outputs, inputs...)
+	copied.source = call.source
+	copied.Next = make([]*CallNodeT, len(call.Next))
+	return copied
+}
+
+// The variables in 'vars' that are referenced in 'node', which may be in
+// lambdas in it, in the order that they are in 'vars'.
+func referencedIn(node *CallNodeT, vars []*VariableT) []*VariableT {
+	used := []*VariableT{}
+	for _, vart := range vars {
+		if slices.ContainsFunc(vart.Refs,
+			func(ref *ReferenceNodeT) bool { return isAncestor(ref, node) }) {
+
+			used = append(used, vart)
+		}
+	}
+	return used
+}
+
+// Replaces the references to each of 'vars' in 'node' with references to
+// a new copy of it, and returns the copies.
+func replaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
+	params := make([]*VariableT, len(vars))
+	for i, vart := range vars {
+		params[i] = copyVariable(vart)
+		for _, ref := range slices.Clone(vart.Refs) {
+			if isAncestor(ref, node) {
+				ReplaceInput(ref, MakeReferenceNode(params[i]))
+			}
+		}
+	}
+	return params
+}
+
 //----------------------------------------------------------------
 // Finding the lambda node called by CALL, JUMP, or RETURN
 

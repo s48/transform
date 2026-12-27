@@ -76,10 +76,16 @@ func (induction *inductionT) replaceTests() {
 	}
 }
 
-// Whether 'typ' is a signed integer type.
+// Whether 'typ' is a signed integer type, either an IntegerTypeT, which
+// a back end converts integer types to, or a go/types basic type.
 func isSigned(typ types.Type) bool {
 	if typ == nil {
 		return false
+	}
+	integerType, isIntegerType := typ.(IntegerTypeT)
+	if isIntegerType {
+		_, signed := integerType.IntegerSize()
+		return signed
 	}
 	basic, isBasic := typ.Underlying().(*types.Basic)
 	return isBasic && basic.Info()&types.IsInteger != 0 && basic.Info()&types.IsUnsigned == 0
