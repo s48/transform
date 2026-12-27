@@ -622,7 +622,28 @@ func (alloc *allocatorT) colorChains(class *cps.RegisterClassT) {
 				available = class.RemoveRegister(available, neighbor.Register)
 			}
 		}
+		chain.addConnectionPreferences(preferences)
 		chain.Register = chooseRegister(chain, available, preferences)
+	}
+}
+
+// Adds to the chain's entry in 'preferences' the registers of the chains
+// that its links connect to and that already have registers.  Where a link
+// in one chain connects to a link in a chain with a different register the
+// value has to be moved.  Each connection weighs as much as a fixed
+// register preference in the more deeply nested of the two links' loops.
+func (chain *chainT) addConnectionPreferences(preferences map[*chainT]map[cps.RegisterT]int) {
+	for _, link := range chain.links {
+		for _, other := range slices.Concat(link.starts, link.ends) {
+			otherChain := other.chain.root()
+			if otherChain == nil || otherChain == chain || otherChain.Register == nil {
+				continue
+			}
+			if preferences[chain] == nil {
+				preferences[chain] = map[cps.RegisterT]int{}
+			}
+			preferences[chain][otherChain.Register] += max(link.loopDepth, other.loopDepth) + 1
+		}
 	}
 }
 
