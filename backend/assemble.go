@@ -57,18 +57,21 @@ func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlo
 		block.size = totalSize
 	}
 	blocks = rotateLoops(blocks, headers)
+	// Jumps and branches to an empty block that ends with a jump go to
+	// where that jump goes instead, so the block could only be reached by
+	// falling into it.  That would cost as much as jumping to where it
+	// goes, so it is left out, and the blocks on either side of it can
+	// fall through to each other.  The first block stays, as it is where
+	// the procedure starts.
+	blocks = append(blocks[:1], slices.DeleteFunc(blocks[1:], func(block *CodeBlockT[T]) bool {
+		return block.size == 0 && block.hasJump
+	})...)
 	for i, block := range blocks[1:] {
 		blocks[i].fallThrough = block
 	}
-	// Empty blocks that end with a jump can be elided.  Other jumps
-	// and branches get a maximum size estimate.
+	// Jumps and branches get a maximum size estimate.
 	for _, block := range blocks {
-		if block.hasJump &&
-			block.size == 0 &&
-			block.labelBlock() == block.fallThroughBlock() {
-
-			block.hasJump = false
-		} else if block.hasJump || block.hasBranch {
+		if block.hasJump || block.hasBranch {
 			block.jumpSize = generator.JumpSize(
 				block.End,
 				0,
@@ -205,19 +208,6 @@ func (block *CodeBlockT[T]) String() string {
 func (block *CodeBlockT[T]) labelBlock() *CodeBlockT[T] {
 	if block.size == 0 && block.hasJump {
 		return block.Next[0].labelBlock()
-	}
-	return block
-}
-
-// The block that is reached by falling through from this one, skipping
-// empty blocks that only jump.  Nil if this is an empty jump block at
-// the end, which has nothing to fall through to.
-func (block *CodeBlockT[T]) fallThroughBlock() *CodeBlockT[T] {
-	if block.size == 0 && block.hasJump {
-		if block.fallThrough == nil {
-			return nil
-		}
-		return block.fallThrough.fallThroughBlock()
 	}
 	return block
 }
