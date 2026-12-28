@@ -63,7 +63,11 @@ func Assemble[T any](
 		}
 		block.size = totalSize
 	}
-	blocks = rotateLoops(blocks, headers)
+	if haveCounts(blocks) {
+		blocks = orderByCounts(blocks)
+	} else {
+		blocks = rotateLoops(blocks, headers)
+	}
 	// Jumps and branches to an empty block that ends with a jump go to
 	// where that jump goes instead, so the block could only be reached by
 	// falling into it.  That would cost as much as jumping to where it
