@@ -484,6 +484,9 @@ func (alloc *allocatorT) addRootLink(link *linkT, class *cps.RegisterClassT) {
 
 type allocatorT struct {
 	allVars util.SetT[*cps.VariableT]
+	// The number of times that the blocks were executed in a profiled
+	// run, or nil.
+	counts cps.BlockCountsT
 
 	// This includes early and late points for each CPS call in the
 	// program.  Equal to twice the number of CPS calls.
@@ -512,8 +515,11 @@ type allocatorT struct {
 // Returns the moves, loads and stores needed at each call in 'procs',
 // the procedures in the code, which are allocated separately.
 
+// 'counts' has the number of times that the procedures' blocks were
+// executed in a profiled run, or is nil if there was none.
 func AllocateRegisters(
 	procs []*cps.CallNodeT,
+	counts cps.BlockCountsT,
 	classes ...*cps.RegisterClassT,
 ) *RegAllocationT {
 	result := &RegAllocationT{
@@ -521,7 +527,7 @@ func AllocateRegisters(
 		Frames: map[*cps.CallNodeT]*RegFrameT{},
 	}
 	for _, proc := range procs {
-		allocator := &allocatorT{allVars: util.NewSet[*cps.VariableT]()}
+		allocator := &allocatorT{allVars: util.NewSet[*cps.VariableT](), counts: counts}
 		moves, regFrame := allocator.allocate(proc, classes)
 		maps.Copy(result.Moves, moves)
 		result.Frames[proc] = regFrame
@@ -606,6 +612,7 @@ func orderBlocks(start *regBlockT) []*regBlockT {
 func (alloc *allocatorT) makeLinks(blocks []*regBlockT) {
 	alloc.unchainedLinks = util.NewSet[*linkT]()
 	headers := cps.FindLoops(blocks)
+	cps.SetBlockCounts(blocks, alloc.counts)
 	alloc.findClobbers(blocks)
 	findLiveIn(blocks)
 	alloc.makeLoopLinks(blocks, headers)

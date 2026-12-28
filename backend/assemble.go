@@ -37,8 +37,15 @@ type CodeGeneratorT[T any] interface {
 	GenerateJump(call *cps.CallNodeT, offset int, offsets []int, jumpSize int) []T
 }
 
-func Assemble[T any](top *cps.CallNodeT, generator CodeGeneratorT[T]) []*CodeBlockT[T] {
+// 'counts' has the number of times that the blocks of 'top' were executed
+// in a profiled run, or is nil if there was none.
+func Assemble[T any](
+	top *cps.CallNodeT,
+	counts cps.BlockCountsT,
+	generator CodeGeneratorT[T],
+) []*CodeBlockT[T] {
 	blocks, headers := cps.FindLoopBlocks(top, makeCodeBlock[T])
+	cps.SetBlockCounts(blocks, counts)
 	for _, block := range blocks {
 		totalSize := 0
 		for call := block.Start; ; call = call.Next[0] {

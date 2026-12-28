@@ -37,6 +37,12 @@ type GenericLoopBlockT[B comparable] struct {
 	// The number of loops that the block is in.
 	LoopDepth int
 
+	// The number of times that the block was executed in a profiled run,
+	// if HasCount (see SetBlockCounts).  FindLoops leaves these as they
+	// are.
+	Count    uint64
+	HasCount bool
+
 	// Only loop headers have these.
 	// The blocks that go to the header from in the loop and from outside
 	// it, each in the order of the header's Previous.
@@ -92,6 +98,20 @@ func compareLoopBlocks(a, b *LoopBlockT) int {
 	return compareIds(a.Start, b.Start)
 }
 
+// The number of times that basic blocks were executed in a profiled run,
+// by the blocks' first calls.  A block that is not in the map has no
+// count.
+type BlockCountsT map[*CallNodeT]uint64
+
+// Sets the Count and HasCount of each of 'blocks' from 'counts', which
+// may be nil.
+func SetBlockCounts[B LoopBlockerT[B]](blocks []B, counts BlockCountsT) {
+	for _, block := range blocks {
+		loop := block.Loop()
+		loop.Count, loop.HasCount = counts[loop.Start]
+	}
+}
+
 // Finds the basic blocks in 'top', a procedure, using 'makeBlock' to make
 // them, and the loops among them.  Returns the blocks, in the order that
 // FindBasicBlocks finds them, and the loop headers, each before the
@@ -110,7 +130,8 @@ func FindLoops[B LoopBlockerT[B]](blocks []B) []B {
 	var none B
 	for _, block := range blocks {
 		loop := block.Loop()
-		*loop = GenericLoopBlockT[B]{Start: loop.Start, End: loop.End, Next: loop.Next}
+		*loop = GenericLoopBlockT[B]{Start: loop.Start, End: loop.End, Next: loop.Next,
+			Count: loop.Count, HasCount: loop.HasCount}
 	}
 	for _, block := range blocks {
 		for _, next := range block.Loop().Next {
