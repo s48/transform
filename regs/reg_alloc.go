@@ -62,8 +62,14 @@
 // in units of program points, with shallower ones having priority over
 // deeper ones.  Empty paths, between chains that are directly connected,
 // come first.  Constants come after everything else, as they never need
-// to be spilled.  Links in inner loops come before those in outer ones, as
-// good allocation is more important there.
+// to be spilled.  Before length, paths whose least executed link is
+// executed more come first, as good allocation is more important there.
+// These counts are compared by the largest power of two that is at most
+// each, so that length decides between paths whose counts are close.
+// Each link's count is the number of times that the code it covers was
+// executed in a profiled run or, if the procedure has no profile, an
+// estimate of ten raised to the power of the depth of the innermost loop
+// containing that code.
 //
 // The algorithm progresses by removing the first search and extending
 // it along its shallowest leaf.  If this reaches a chain, possibly the
@@ -249,10 +255,8 @@ type linkT struct {
 	// link with fixed uses can be the end of a path just as a chain can.
 	fixedUses []fixedUseT
 	searches  []*searchT // searches that may be using this link
-	loopDepth int        // depth of the innermost loop containing the link
-	// Added to the link's length when ordering searches, to have paths
-	// through it merged later.
-	extraLength int
+	// The number of times that the code that the link covers is executed.
+	count uint64
 }
 
 // The value is moved to 'register' as part of 'call'.
@@ -403,10 +407,6 @@ type regBlockT struct {
 	endLinks    map[*cps.VariableT]*linkT     // links live at the end of the block
 	inputSpecs  [][]*cps.RegUseSpecT          // cached for each call in the block
 	outputSpecs [][]*cps.RegUseSpecT
-	// Added to the length of each link in the block when ordering
-	// searches.  It is nonzero if the block is on a path that goes from
-	// just before a loop to just after it without entering it.
-	bypassLength int
 }
 
 // liveLinkT represents a live variable during the bottom-up scan
@@ -613,6 +613,7 @@ func (alloc *allocatorT) makeLinks(blocks []*regBlockT) {
 	alloc.unchainedLinks = util.NewSet[*linkT]()
 	headers := cps.FindLoops(blocks)
 	cps.SetBlockCounts(blocks, alloc.counts)
+	estimateCounts(blocks)
 	alloc.findClobbers(blocks)
 	findLiveIn(blocks)
 	alloc.makeLoopLinks(blocks, headers)
@@ -751,18 +752,17 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 }
 
 // Every link other than an anchor is made here, which puts it in the set
-// of links that are not in chains.
-func (alloc *allocatorT) makeLink(vart *cps.VariableT, loopDepth int) *linkT {
-	link := &linkT{id: nextLinkId(), variable: vart, loopDepth: loopDepth}
+// of links that are not in chains.  'count' is the number of times that
+// the code the link covers is executed.
+func (alloc *allocatorT) makeLink(vart *cps.VariableT, count uint64) *linkT {
+	link := &linkT{id: nextLinkId(), variable: vart, count: count}
 	alloc.unchainedLinks.Add(link)
 	return link
 }
 
 // A link for a variable in 'block'.
 func (alloc *allocatorT) makeBlockLink(block *regBlockT, vart *cps.VariableT) *linkT {
-	link := alloc.makeLink(vart, block.loop.depth())
-	link.extraLength = block.bypassLength
-	return link
+	return alloc.makeLink(vart, block.Count)
 }
 
 // Connect the links at the end of this block to those at the starts of
@@ -918,6 +918,7 @@ func (alloc *allocatorT) addAnchorLink(
 		id:        nextLinkId(),
 		variable:  vart,
 		liveRange: liveRangeT{[]intervalT{{start, end}}},
+		count:     block.Count,
 	}
 	// It's nil if vart is never referenced.
 	if liveLink != nil {
@@ -1021,16 +1022,16 @@ func (alloc *allocatorT) allowedRegisters(live *liveRangeT, class *cps.RegisterC
 }
 
 // The value in the link is moved to or from the register.  It would be
-// better if the link were in that register.  Those in deeper loops take
-// precedence.
+// better if the link were in that register.  The weight is the number of
+// times that the move is executed.
 type preferenceT struct {
 	link     *linkT
 	register cps.RegisterT
-	weight   int
+	weight   uint64
 }
 
 func (alloc *allocatorT) addPreference(block *regBlockT, link *linkT, register cps.RegisterT) {
-	cps.Push(&alloc.preferences, preferenceT{link, register, block.loop.depth() + 1})
+	cps.Push(&alloc.preferences, preferenceT{link, register, block.Count})
 }
 
 // Connect a link that ends at 'end' to the one below it.  If the one below

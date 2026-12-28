@@ -367,12 +367,12 @@ func TestFixedPreference(t *testing.T) {
 func TestPreferencePrecedence(t *testing.T) {
 	setTestRegisters(4)
 	r1 := testClass.Registers[1]
-	for _, weights := range [][2]int{{1, 2}, {2, 1}} {
+	for _, weights := range [][2]uint64{{1, 2}, {2, 1}} {
 		a := newChain(&linkT{}, testClass)
 		b := newChain(&linkT{}, testClass)
 		a.conflicts.Add(b)
 		b.conflicts.Add(a)
-		preferences := map[*chainT]map[cps.RegisterT]int{
+		preferences := map[*chainT]map[cps.RegisterT]uint64{
 			a: {r1: weights[0]},
 			b: {r1: weights[1]},
 		}

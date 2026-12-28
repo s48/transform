@@ -9,6 +9,7 @@ package regs
 import (
 	"container/heap"
 	"maps"
+	"math/bits"
 	"slices"
 
 	"github.com/s48/transform/cps"
@@ -44,46 +45,57 @@ type searchLinkT struct {
 	direct   bool // the path is empty and the link is in a chain
 	link     *linkT
 	parent   *searchLinkT // nil if the link is next to the chain
-	priority int          // lower values are extended first
+	priority priorityT    // lesser values are extended first
 	// The path starts at one of a link's splits, and so does not lead
 	// down from the search's chain or link.
 	detached bool
 }
 
-// The ordering criteria for the path from the search's start to a leaf,
-// combined into a single integer with the most important in the high
-// bits.  From highest to lowest:
+// The ordering criteria for the path from the search's start to a leaf.
+type priorityT struct {
+	empty    bool   // the path has no links
+	constant bool   // some link holds a constant, which can be loaded again instead of kept in a register
+	count    uint64 // the smallest count of the path's links
+	length   int    // the number of program points in the path's links
+}
+
+// True if the path with priority 'x' is extended before the one with
+// priority 'y'.  From most important to least:
 //   - empty paths come first
-//   - paths with a constant's link come last
-//   - paths whose shallowest link is in a deeper loop come first
-//   - shorter paths, in program points plus any extra length of their
-//     links, come first
-//
-// Values too large for their fields are clamped, which can only make
-// leaves that differ beyond that point equal.
-const (
-	maxLoopDepth   = 1<<8 - 1
-	maxSearchDepth = 1<<16 - 1
-	loopDepthShift = 16
-	constantBit    = 1 << 24
-	notDirectBit   = 1 << 25
-)
+//   - paths with a link that holds a constant come last
+//   - paths whose least executed link is executed more come first, with
+//     counts compared by the largest power of two that is at most each, so
+//     that length decides between paths whose counts are close
+//   - shorter paths come first
+func (x priorityT) less(y priorityT) bool {
+	if x.empty != y.empty {
+		return x.empty
+	}
+	if x.constant != y.constant {
+		return y.constant
+	}
+	xCount := bits.Len64(x.count)
+	yCount := bits.Len64(y.count)
+	if xCount != yCount {
+		return yCount < xCount
+	}
+	return x.length < y.length
+}
 
 // The priority of the path that goes through 'parent', if it is non-nil,
-// to 'link'.  Empty paths have priority zero.
-func pathPriority(link *linkT, parent *searchLinkT) int {
-	depth := link.liveRange.size() + link.extraLength
-	loopDepth := min(link.loopDepth, maxLoopDepth)
-	priority := notDirectBit
+// to 'link'.
+func pathPriority(link *linkT, parent *searchLinkT) priorityT {
+	priority := priorityT{
+		constant: regAlloc(link.variable).constant != nil,
+		count:    link.count,
+		length:   link.liveRange.size(),
+	}
 	if parent != nil {
-		depth += parent.priority & maxSearchDepth
-		loopDepth = min(loopDepth, maxLoopDepth-(parent.priority>>loopDepthShift)&maxLoopDepth)
-		priority |= parent.priority & constantBit
+		priority.constant = priority.constant || parent.priority.constant
+		priority.count = min(priority.count, parent.priority.count)
+		priority.length += parent.priority.length
 	}
-	if regAlloc(link.variable).constant != nil {
-		priority |= constantBit
-	}
-	return priority | (maxLoopDepth-loopDepth)<<loopDepthShift | min(depth, maxSearchDepth)
+	return priority
 }
 
 var nextSearchIdx = -1
@@ -131,7 +143,7 @@ func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, detached bool) 
 		}
 		cps.Push(&link.searches, search)
 	} else if !detached && parent == nil && search.chain != nil && link.chain.root() != search.chain {
-		leaf = &searchLinkT{link: link, direct: true}
+		leaf = &searchLinkT{link: link, direct: true, priority: priorityT{empty: true}}
 	} else {
 		return // below a leaf, so extend() finds it
 	}
@@ -143,7 +155,7 @@ func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, detached bool) 
 type leafHeapT []*searchLinkT
 
 func (leaves leafHeapT) Len() int           { return len(leaves) }
-func (leaves leafHeapT) Less(i, j int) bool { return leaves[i].priority < leaves[j].priority }
+func (leaves leafHeapT) Less(i, j int) bool { return leaves[i].priority.less(leaves[j].priority) }
 func (leaves leafHeapT) Swap(i, j int)      { leaves[i], leaves[j] = leaves[j], leaves[i] }
 func (leaves *leafHeapT) Push(leaf any)     { *leaves = append(*leaves, leaf.(*searchLinkT)) }
 func (leaves *leafHeapT) Pop() any {
@@ -211,7 +223,7 @@ func (alloc *allocatorT) startMerge(class *cps.RegisterClassT) {
 		xPriority := x.leaves[0].priority
 		yPriority := y.leaves[0].priority
 		if xPriority != yPriority {
-			return yPriority < xPriority
+			return yPriority.less(xPriority)
 		}
 		return y.id < x.id
 	})
@@ -630,9 +642,11 @@ func (alloc *allocatorT) colorChains(class *cps.RegisterClassT) {
 // Adds to the chain's entry in 'preferences' the registers of the chains
 // that its links connect to and that already have registers.  Where a link
 // in one chain connects to a link in a chain with a different register the
-// value has to be moved.  Each connection weighs as much as a fixed
-// register preference in the more deeply nested of the two links' loops.
-func (chain *chainT) addConnectionPreferences(preferences map[*chainT]map[cps.RegisterT]int) {
+// value has to be moved.  Each connection weighs the smaller of the two
+// links' counts, which is the number of times that the move would be
+// executed, as either both links are in the same block or the move is
+// done on the way from one block to the other.
+func (chain *chainT) addConnectionPreferences(preferences map[*chainT]map[cps.RegisterT]uint64) {
 	for _, link := range chain.links {
 		for _, other := range slices.Concat(link.starts, link.ends) {
 			otherChain := other.chain.root()
@@ -640,17 +654,17 @@ func (chain *chainT) addConnectionPreferences(preferences map[*chainT]map[cps.Re
 				continue
 			}
 			if preferences[chain] == nil {
-				preferences[chain] = map[cps.RegisterT]int{}
+				preferences[chain] = map[cps.RegisterT]uint64{}
 			}
-			preferences[chain][otherChain.Register] += max(link.loopDepth, other.loopDepth) + 1
+			preferences[chain][otherChain.Register] += min(link.count, other.count)
 		}
 	}
 }
 
 // For each chain, the weight of each register that it would prefer.  The
 // weights for links in the same chain and register are added together.
-func (alloc *allocatorT) chainPreferences(class *cps.RegisterClassT) map[*chainT]map[cps.RegisterT]int {
-	result := map[*chainT]map[cps.RegisterT]int{}
+func (alloc *allocatorT) chainPreferences(class *cps.RegisterClassT) map[*chainT]map[cps.RegisterT]uint64 {
+	result := map[*chainT]map[cps.RegisterT]uint64{}
 	for _, preference := range alloc.preferences {
 		chain := preference.link.chain.root()
 		_, inClass := class.RegisterIndex[preference.register]
@@ -658,7 +672,7 @@ func (alloc *allocatorT) chainPreferences(class *cps.RegisterClassT) map[*chainT
 			continue
 		}
 		if result[chain] == nil {
-			result[chain] = map[cps.RegisterT]int{}
+			result[chain] = map[cps.RegisterT]uint64{}
 		}
 		result[chain][preference.register] += preference.weight
 	}
@@ -672,11 +686,11 @@ func (alloc *allocatorT) chainPreferences(class *cps.RegisterClassT) map[*chainT
 func chooseRegister(
 	chain *chainT,
 	available cps.RegisterSetT,
-	preferences map[*chainT]map[cps.RegisterT]int,
+	preferences map[*chainT]map[cps.RegisterT]uint64,
 ) cps.RegisterT {
 	class := chain.class
 	// The most any unassigned neighbor wants each register.
-	wanted := map[cps.RegisterT]int{}
+	wanted := map[cps.RegisterT]uint64{}
 	for neighbor := range chain.conflicts {
 		if neighbor.Register == nil {
 			for register, weight := range preferences[neighbor] {
@@ -685,7 +699,7 @@ func chooseRegister(
 		}
 	}
 	var best cps.RegisterT
-	bestWeight := 0
+	bestWeight := uint64(0)
 	for register, weight := range preferences[chain] {
 		index, found := class.RegisterIndex[register]
 		if !found || (uint64(available)>>index)&1 == 0 || weight < wanted[register] {

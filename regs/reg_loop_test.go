@@ -11,11 +11,11 @@ import (
 	"github.com/s48/transform/util"
 )
 
-func expectLoopLink(t *testing.T, link *linkT, depth int, start int, end int) {
+func expectLoopLink(t *testing.T, link *linkT, count uint64, start int, end int) {
 	t.Helper()
 	expectIntervals(t, &link.liveRange, intervals(start, end))
-	if link.loopDepth != depth {
-		t.Errorf("link has depth %d, expected %d", link.loopDepth, depth)
+	if link.count != count {
+		t.Errorf("link has count %d, expected %d", link.count, count)
 	}
 	if link.chain != nil {
 		t.Errorf("link should not be in a chain")
@@ -80,7 +80,7 @@ func TestLoopLinks(t *testing.T) {
 	if len(outerLoop.links) != 1 || link == nil {
 		t.Fatalf("wrong links in outer loop")
 	}
-	expectLoopLink(t, link, 0, 2, 10)
+	expectLoopLink(t, link, 10, 2, 10)
 	if len(link.starts) != 1 || link.starts[0] != blocks[0].endLinks[none] ||
 		len(link.ends) != 1 || link.ends[0] != blocks[5].liveLinks[none].link {
 		t.Errorf("outer loop's link is not connected correctly")
@@ -92,16 +92,17 @@ func TestLoopLinks(t *testing.T) {
 	if len(innerLoop.links) != 1 || link == nil {
 		t.Fatalf("wrong links in inner loop")
 	}
-	expectLoopLink(t, link, 1, 4, 8)
+	expectLoopLink(t, link, 100, 4, 8)
 	if len(link.starts) != 1 || link.starts[0] != blocks[1].endLinks[outer] ||
 		len(link.ends) != 1 || link.ends[0] != blocks[4].liveLinks[outer].link {
 		t.Errorf("inner loop's link is not connected correctly")
 	}
 
-	// Referenced in both loops, so it has links in every block.
-	for i, depth := range depths[:5] {
+	// Referenced in both loops, so it has links in every block, with
+	// counts estimated from their blocks' loop depths.
+	for i, count := range []uint64{10, 100, 1000, 1000, 100} {
 		link := blocks[i].endLinks[inner]
-		if link == nil || link.loopDepth != depth {
+		if link == nil || link.count != count {
 			t.Fatalf("wrong end link in block %d", i)
 		}
 		ends := []*linkT{}

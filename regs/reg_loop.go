@@ -24,10 +24,12 @@ type regLoopT struct {
 	// Links that cover the entire loop, for variables that are live in
 	// the loop but not referenced in it.  Variables that are not
 	// referenced in the next outer loop have their links there.
+	// This ensures that a variable not referenced in a loop is never
+	// moved within it.
 	links map[*cps.VariableT]*linkT
 }
 
-// No loop has depth zero.
+// The nil loop has depth zero.
 func (loop *regLoopT) depth() int {
 	if loop == nil {
 		return 0
@@ -142,19 +144,17 @@ func (block *regBlockT) isOutput(vart *cps.VariableT) bool {
 // outside the loop, as they are the concern of the code around it.
 //
 // Any variable that is live in a loop and not bound in it is live at the
-// loop's header and throughout the loop.
-//
-// This also marks the blocks on paths that go from just before each loop
-// to just after it without entering it.
+// loop's header and throughout the loop.  The count of such a link is the
+// number of times that the loop is entered.
 
 func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT, headers []*regBlockT) {
 	for _, loop := range findRegLoops(blocks, headers) {
-		alloc.markBypasses(loop)
+		count := loop.entryCount()
 		for _, vart := range sortedVars(maps.Keys(loop.header.liveIn)) {
 			if loop.referenced.Contains(vart) || loop.parent.link(vart) != nil {
 				continue
 			}
-			link := alloc.makeLink(vart, loop.parent.depth())
+			link := alloc.makeLink(vart, count)
 			for _, block := range slices.Backward(loop.blocks) {
 				link.liveRange.add(intervalT{block.startIndex, block.endIndex})
 			}
@@ -163,72 +163,78 @@ func (alloc *allocatorT) makeLoopLinks(blocks []*regBlockT, headers []*regBlockT
 	}
 }
 
-// Marks the blocks on paths that go from just before the loop to just
-// after it without entering it, as when a test before a loop skips it.
-// A variable that is live across the loop but not referenced in it has a
-// link that covers the whole loop.  A path around an outer loop through
-// these blocks avoids that link, and so may be much shorter, which would
-// have it merged before the paths of variables that are used in the loop.
-// The links in these blocks are given more length than any path has, so
-// that their paths are merged after the others.
-//
-// The path to the loop splits off at a block that has another next block,
-// which starts the bypass.  Both paths may go through blocks with only one
-// previous and one next block, as may the path that leaves the loop for
-// the block where the bypass ends.
-
-func (alloc *allocatorT) markBypasses(loop *regLoopT) {
+// The number of times that the loop is entered, which is the sum of the
+// counts of the header's previous blocks that are not in the loop.  These
+// end with jumps to the header, as a loop's header is never the next
+// block of a conditional.
+func (loop *regLoopT) entryCount() uint64 {
 	inLoop := util.NewSet(loop.blocks...)
-	for _, entry := range loop.header.Previous {
-		if inLoop.Contains(entry) {
+	count := uint64(0)
+	for _, previous := range loop.header.Previous {
+		if !inLoop.Contains(previous) {
+			count += previous.Count
+		}
+	}
+	return count
+}
+
+// The largest loop depth for which estimateCounts gives a block a count of
+// ten raised to one more than its depth.  Blocks in deeper loops get the
+// same count as those at this depth.
+const maxEstimateDepth = 15
+
+// If any of 'blocks' has no count, as when there is no profile, gives each
+// of them an estimated count.  This is ten raised to one more than the
+// block's loop depth, divided by ten for the blocks that skip a loop, as
+// loops are assumed to be entered nine times out of ten.  A conditional
+// skips a loop when one of its next blocks leads into a deeper loop and
+// another stays at the conditional's depth.  The blocks that skip it are
+// that other next block and those after it that have only one previous
+// block, up to one that does not have exactly one next block, or that is
+// at a different depth.  'blocks' must have their loops found.
+func estimateCounts(blocks []*regBlockT) {
+	if !slices.ContainsFunc(blocks, func(block *regBlockT) bool { return !block.HasCount }) {
+		return
+	}
+	for _, block := range blocks {
+		block.Count = 10
+		for range min(block.LoopDepth, maxEstimateDepth) {
+			block.Count *= 10
+		}
+	}
+	for _, block := range blocks {
+		if len(block.Next) < 2 || !slices.ContainsFunc(block.Next, func(next *regBlockT) bool {
+			return entersLoop(next, block.LoopDepth)
+		}) {
 			continue
 		}
-		toLoop := loop.header
-		split := entry
-		for len(split.Next) == 1 && len(split.Previous) == 1 {
-			toLoop = split
-			split = split.Previous[0]
-		}
-		for _, next := range split.Next {
-			if next == toLoop {
+		for _, next := range block.Next {
+			if next.LoopDepth != block.LoopDepth || entersLoop(next, block.LoopDepth) {
 				continue
 			}
-			bypass := []*regBlockT{}
-			block := next
-			for len(block.Previous) == 1 && len(block.Next) == 1 && !inLoop.Contains(block) {
-				cps.Push(&bypass, block)
-				block = block.Next[0]
-			}
-			// 'block' is where the path from 'next' ends, as it is in the loop
-			// or has more than one previous or next block.  The path is a
-			// bypass if it has blocks and it rejoins the code after the loop:
-			// 'block' is outside the loop and is also reached from the loop,
-			// through a previous block other than the path's last one.
-			// Otherwise the path goes somewhere that the loop does not, such
-			// as a return.
-			if len(bypass) == 0 || inLoop.Contains(block) ||
-				!slices.ContainsFunc(block.Previous, func(previous *regBlockT) bool {
-					return previous != bypass[len(bypass)-1] && leavesLoop(previous, inLoop)
-				}) {
-				continue
-			}
-			for _, block := range bypass {
-				block.bypassLength = alloc.numProgramPoints
+			for skip := next; ; skip = skip.Next[0] {
+				skip.Count /= 10
+				if len(skip.Next) != 1 || len(skip.Next[0].Previous) != 1 ||
+					skip.Next[0].LoopDepth != block.LoopDepth {
+					break
+				}
 			}
 		}
 	}
 }
 
-// True if 'block' is in the loop whose blocks are 'inLoop', or is reached
-// from it through blocks that have only one previous block.
-func leavesLoop(block *regBlockT, inLoop util.SetT[*regBlockT]) bool {
-	for !inLoop.Contains(block) {
-		if len(block.Previous) != 1 {
+// True if following 'block' and the blocks after it that have exactly one
+// next block reaches a block that is in a loop deeper than 'depth'.
+func entersLoop(block *regBlockT, depth int) bool {
+	for {
+		if depth < block.LoopDepth {
+			return true
+		}
+		if len(block.Next) != 1 {
 			return false
 		}
-		block = block.Previous[0]
+		block = block.Next[0]
 	}
-	return true
 }
 
 // Returns the loops among 'blocks' whose headers are 'headers', with outer
