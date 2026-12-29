@@ -292,20 +292,6 @@ func literalConstant(node NodeT) (constant.Value, bool) {
 	return value, isConstant
 }
 
-// True if 'x' and 'y' are references to the same variable, or literals
-// with the same value and type.
-func sameValue(x NodeT, y NodeT) bool {
-	if IsReferenceNode(x) && IsReferenceNode(y) {
-		return x.(*ReferenceNodeT).Variable == y.(*ReferenceNodeT).Variable
-	}
-	if IsLiteralNode(x) && IsLiteralNode(y) {
-		xLit := x.(*LiteralNodeT)
-		yLit := y.(*LiteralNodeT)
-		return xLit.Type == yLit.Type && xLit.Value.ExactString() == yLit.Value.ExactString()
-	}
-	return false
-}
-
 // This returns the call that produces 'input' if that call has a
 // single output and is either 'root' or of a call that comes after
 // 'root'.

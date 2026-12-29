@@ -425,6 +425,71 @@ func replaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
 }
 
 //----------------------------------------------------------------
+// Comparing Node Trees
+//
+// Whether 'x' and 'y', and the calls that follow them, do the same thing:
+// they have the same primops, and the same inputs except that where 'x'
+// uses a variable that it binds 'y' uses its own.  'counterparts' has the
+// variables bound so far by the calls above 'x', back to where the
+// comparison started, each with the variable that is in the same place
+// above 'y'.
+//
+// Inputs that are lambdas are assumed to be different same, so this
+// gives up when it finds a let or letrec that binds one.  This means
+// that it won't find identical joint points.
+
+func identicalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*VariableT) bool {
+	if !(x.Primop == y.Primop &&
+		len(x.Inputs) == len(y.Inputs) &&
+		len(x.Outputs) == len(y.Outputs) &&
+		len(x.Next) == len(y.Next)) {
+
+		return false
+	}
+	for i, input := range x.Inputs {
+		counterpart, found := counterparts[x.InputVariable(i)]
+		if !((found && y.InputVariable(i) == counterpart) ||
+			sameValue(input, y.Inputs[i])) {
+
+			return false
+		}
+	}
+	for i, output := range x.Outputs {
+		counterpart := y.Outputs[i]
+		if output == nil || counterpart == nil {
+			if output != counterpart {
+				return false
+			}
+		} else if output.Type != counterpart.Type {
+			// What some primops do depends on the types of their outputs.
+			return false
+		} else {
+			counterparts[output] = counterpart
+		}
+	}
+	for i, next := range x.Next {
+		if !identicalCalls(next, y.Next[i], counterparts) {
+			return false
+		}
+	}
+	return true
+}
+
+// True if 'x' and 'y' are references to the same variable, or literals
+// with the same value and type.
+func sameValue(x NodeT, y NodeT) bool {
+	if IsReferenceNode(x) && IsReferenceNode(y) {
+		return x.(*ReferenceNodeT).Variable == y.(*ReferenceNodeT).Variable
+	}
+	if IsLiteralNode(x) && IsLiteralNode(y) {
+		xLit := x.(*LiteralNodeT)
+		yLit := y.(*LiteralNodeT)
+		return xLit.Type == yLit.Type && xLit.Value.ExactString() == yLit.Value.ExactString()
+	}
+	return false
+}
+
+//----------------------------------------------------------------
 // Finding the lambda node called by CALL, JUMP, or RETURN
 
 func IsCalledNode(node NodeT) bool {

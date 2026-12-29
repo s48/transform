@@ -665,7 +665,8 @@ func SimplifyBooleanOp(call *CallNodeT, condPrimop string, negate bool) {
 	RemoveCall(call)
 }
 
-// An 'if' of a literal is replaced by the arm it selects.
+// An 'if' of a literal is replaced by the arm it selects, and one whose
+// arms are identical by either of them.
 func SimplifyIf(call *CallNodeT) {
 	x := call.Inputs[0]
 	if IsLiteralNode(x) {
@@ -679,13 +680,14 @@ func SimplifyIf(call *CallNodeT) {
 			return
 		}
 	}
-	DefaultSimplify(call)
+	simplifyArms(call)
 }
 
 // A conditional, such as if< or if=, of two literals is replaced by the
 // arm it selects; 'tok' is the comparison.  A comparison of values with
 // several parts, such as strings, has an input for each part, and is not
-// folded here.
+// folded here.  A conditional whose arms are identical is replaced by
+// either of them.
 func SimplifyCond(call *CallNodeT, tok token.Token) {
 	x := call.Inputs[0]
 	y := call.Inputs[1]
@@ -699,7 +701,18 @@ func SimplifyCond(call *CallNodeT, tok token.Token) {
 		}
 		ReplaceNext(call, DetachNext(call.Next[nextIndex]))
 	} else {
-		DefaultSimplify(call)
+		simplifyArms(call)
+	}
+}
+
+// Simplifies the inputs and arms of 'call', a conditional, and replaces
+// it with one of the arms if they are identical.  The arms can become
+// identical when they are simplified, as when they add different
+// multiples of zero to a variable, so they are compared afterwards.
+func simplifyArms(call *CallNodeT) {
+	DefaultSimplify(call)
+	if identicalCalls(call.Next[0], call.Next[1], map[*VariableT]*VariableT{}) {
+		ReplaceNext(call, DetachNext(call.Next[0]))
 	}
 }
 
