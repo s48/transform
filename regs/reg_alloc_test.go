@@ -79,9 +79,9 @@ func (block *regBlockT) addTestCall(
 	for range outputs {
 		outputSpecs = append(outputSpecs, &cps.RegUseSpecT{PhaseOffset: outputPhase, Class: class})
 	}
+	call.Block = block
 	if block.Start == nil {
 		block.Start = call
-		call.Block = block
 	} else {
 		call.SetParent(block.End)
 	}

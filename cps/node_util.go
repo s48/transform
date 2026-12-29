@@ -637,8 +637,7 @@ type BasicBlockT interface {
 // A BasicBlockT that is not a basic block, so that an analysis can keep
 // its own data for a call in the call's Block field, by embedding this
 // in a struct of that data.  Its methods are never called, as the call
-// is not in a list of basic blocks.  The analysis has to set the Block
-// fields back to nil when it is done, as CheckNode requires.
+// is not in a list of basic blocks.
 type DummyBlockT struct{}
 
 func (DummyBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
@@ -653,14 +652,22 @@ func (DummyBlockT) GetEnd() *CallNodeT {
 	panic("DummyBlockT is not a basic block")
 }
 
+// Finds the basic blocks in 'top', a procedure, using 'makeBlock' to make
+// them, and sets the Block field of each call to the block that it is in.
+// The blocks don't include the procedures nested in 'top', whose calls'
+// Block fields are not changed.
+//
+// The Block fields are not cleared afterwards.  They are out of date once
+// the calls have been changed, and other analyses set them too, so an
+// analysis that uses them has to find the blocks itself.
 func FindBasicBlocks[BB BasicBlockT](top *CallNodeT, makeBlock func() BB) []BB {
 	blocks := []BB{}
 	var findBlock func(start *CallNodeT) BB
 	findBlock = func(start *CallNodeT) BB {
 		block := makeBlock()
-		start.Block = block
 		blocks = append(blocks, block)
 		end := start
+		end.Block = block
 		for len(end.Next) == 1 {
 			for _, rawInput := range end.Inputs {
 				if IsCallNode(rawInput) {
@@ -671,6 +678,7 @@ func FindBasicBlocks[BB BasicBlockT](top *CallNodeT, makeBlock func() BB) []BB {
 				}
 			}
 			end = end.Next[0]
+			end.Block = block
 		}
 		for _, next := range end.Next {
 			block.AddNext(findBlock(next))
@@ -714,22 +722,6 @@ func (block *BlockT) AddNext(rawNext BasicBlockT) {
 
 func (block *BlockT) GetEnd() *CallNodeT {
 	return block.End
-}
-
-func ContainingBlock(node NodeT) BasicBlockT {
-	var call *CallNodeT
-	if IsCallNode(node) {
-		call = node.(*CallNodeT)
-	} else {
-		call = node.Parent()
-	}
-	for ; call != nil; call = call.parent {
-		if call.Block != nil {
-			return call.Block
-		}
-	}
-	PpCps(node)
-	panic("no basic block")
 }
 
 //----------------------------------------------------------------

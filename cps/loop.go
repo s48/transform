@@ -115,8 +115,8 @@ func SetBlockCounts[B LoopBlockerT[B]](blocks []B, counts BlockCountsT) {
 // Finds the basic blocks in 'top', a procedure, using 'makeBlock' to make
 // them, and the loops among them.  Returns the blocks, in the order that
 // FindBasicBlocks finds them, and the loop headers, each before the
-// headers of the loops in its loop.  As with FindBasicBlocks, each
-// block's Start call has the block as its Block.
+// headers of the loops in its loop.  As with FindBasicBlocks, each call
+// has the block that it is in as its Block.
 func FindLoopBlocks[B LoopBlockerT[B]](top *CallNodeT, makeBlock func() B) ([]B, []B) {
 	blocks := FindBasicBlocks(top, makeBlock)
 	return blocks, FindLoops(blocks)

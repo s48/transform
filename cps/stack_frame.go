@@ -66,10 +66,6 @@ func AddStackFrames(proc *CallNodeT, frameType types.Type) {
 		addStackFrameRefs(block, procFrameVar)
 	}
 
-	for _, block := range blocks {
-		block.Start.Block = nil
-	}
-
 	// fmt.Printf("======== frames ========\n")
 	// PpCps(proc)
 	// fmt.Printf("====== end frames ======\n")

@@ -328,7 +328,7 @@ func (finder *moveFinderT) joinMoves(link *linkT) {
 	intervals := link.liveRange.intervals
 	point := intervals[len(intervals)-1].start
 	call := finder.pointCalls[point/2]
-	if point%2 == 0 && call.Block != nil {
+	if point%2 == 0 && call == call.Block.(*regBlockT).Start {
 		return // at the start of a block
 	}
 	to := finder.location(link)

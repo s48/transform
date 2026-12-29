@@ -23,9 +23,6 @@ func Cse(top *CallNodeT) {
 	// PpCps(top)
 	blocks := FindBasicBlocks[*cseBlockT](top, makeBlock)
 	exprs.findAvailable(blocks[0], newCallMap(nil))
-	for _, block := range blocks {
-		block.Start.Block = nil
-	}
 }
 
 func (state *cseStateT) findAvailable(block *cseBlockT, calls *callMapT) {
@@ -40,10 +37,10 @@ func (state *cseStateT) findAvailable(block *cseBlockT, calls *callMapT) {
 		next := call.Next[0]
 		for _, input := range call.Inputs {
 			if IsCallNode(input) {
-				block := input.(*CallNodeT).Block
+				lambda := input.(*CallNodeT)
 				// How to handle proc lambdas?
-				if block != nil {
-					state.findAvailable(block.(*cseBlockT), newCallMap(calls))
+				if lambda.CallType == JumpLambda {
+					state.findAvailable(lambda.Block.(*cseBlockT), newCallMap(calls))
 				}
 			}
 		}

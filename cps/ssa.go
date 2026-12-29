@@ -87,9 +87,6 @@ func SimplifyCells(top *CallNodeT) {
 	//    printBlockVars(block)
 	// }
 	simplifyBlockCells(blocks[0], nil, varRefCounts)
-	for _, block := range blocks {
-		block.start.Block = nil
-	}
 }
 
 func findCellVars(
@@ -407,11 +404,7 @@ func (block *cellBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	block.start = start
 	block.end = end
 	if start.parent != nil {
-		call := start.parent
-		for call.Block == nil {
-			call = call.parent
-		}
-		Push(&call.Block.(*cellBlockT).children, block)
+		Push(&start.parent.Block.(*cellBlockT).children, block)
 	}
 }
 

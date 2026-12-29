@@ -312,7 +312,7 @@ type CallNodeT struct {
 	Outputs  []*VariableT
 	Next     []*CallNodeT // calls that immediately follow this one
 
-	Block BasicBlockT // proc and jump lambdas and call exits of conditionals
+	Block BasicBlockT // the block the call is in, from the last analysis to find them (see FindBasicBlocks)
 
 	Lambda *LambdaT // where a proc or jump lambda is, nil for a call exit
 
@@ -613,9 +613,6 @@ func CheckNode(topCall *CallNodeT) {
 				(node.index < len(parent.Next) && parent.Next[node.index] == node)) {
 				PpCps(parent)
 				panic(fmt.Sprintf("bad parent pointer %+v", node))
-			}
-			if node.Block != nil {
-				panic(fmt.Sprintf("non-nil block %+v", node))
 			}
 			if node.Primop.Name() == "letrec" {
 				for _, output := range node.Outputs {

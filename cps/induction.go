@@ -78,10 +78,7 @@ func innermostLoops(proc *CallNodeT) []*LoopBlockT {
 // The headers of the loops in 'proc', a proc lambda, as FindLoopBlocks
 // finds them.
 func findLoops(proc *CallNodeT) []*LoopBlockT {
-	blocks, headers := FindLoopBlocks(proc, MakeLoopBlock)
-	for _, block := range blocks {
-		block.Start.Block = nil
-	}
+	_, headers := FindLoopBlocks(proc, MakeLoopBlock)
 	return headers
 }
 
