@@ -115,6 +115,14 @@ func EnclosingProc(call *CallNodeT) *CallNodeT {
 	return call.Lambda.Proc
 }
 
+// The top-level procedure that 'node' is in.
+func TopProc(node NodeT) *CallNodeT {
+	for node.Parent() != nil {
+		node = node.Parent()
+	}
+	return node.(*CallNodeT)
+}
+
 // Puts 'lambda', which is in no proc lambda, in 'proc', if it is there.
 func addToProc(lambda *CallNodeT, proc *CallNodeT) {
 	lambda.Lambda.Proc = proc

@@ -79,35 +79,31 @@ func InlineOrder(procs []PackageProcT) []PackageProcT {
 		procOf[proc.Var] = proc
 	}
 	// The procedures each one refers to.
-	refersTo := map[*VariableT]util.SetT[*VariableT]{}
+	refersTo := map[*CallNodeT]util.SetT[*VariableT]{}
 	for _, proc := range procs {
-		refs := util.NewSet[*VariableT]()
-		refersTo[proc.Var] = refs
-		WalkCalls(proc.Val, func(call *CallNodeT) {
-			for _, input := range call.Inputs {
-				if IsReferenceNode(input) {
-					vart := input.(*ReferenceNodeT).Variable
-					_, found := procOf[vart]
-					if found {
-						refs.Add(vart)
-					}
-				}
+		refersTo[proc.Val] = util.NewSet[*VariableT]()
+	}
+	for _, proc := range procs {
+		for _, ref := range proc.Var.Refs {
+			refs, found := refersTo[TopProc(ref)]
+			if found {
+				refs.Add(proc.Var)
 			}
-		})
+		}
 	}
 	// The components come with each before those it refers to.
 	components := util.StronglyConnectedComponents(
 		vars,
 		func(vart *VariableT) []*VariableT {
-			vars := slices.Collect(maps.Keys(refersTo[vart]))
+			vars := slices.Collect(maps.Keys(refersTo[procOf[vart].Val]))
 			SortVariables(vars)
 			return vars
 		})
 	order := []PackageProcT{}
 	for _, component := range slices.Backward(components) {
-		vart := component[0]
-		if len(component) == 1 && !refersTo[vart].Contains(vart) {
-			order = append(order, procOf[vart])
+		proc := procOf[component[0]]
+		if len(component) == 1 && !refersTo[proc.Val].Contains(proc.Var) {
+			order = append(order, proc)
 		}
 	}
 	return order
