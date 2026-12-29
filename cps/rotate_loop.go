@@ -105,20 +105,10 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 	lambda := loop.Start
 	test := loop.End
 	loopVar := LambdaBinding(lambda)
-	if loopVar == nil || len(test.Next) != 2 || len(loop.Next) != 2 {
+	if loopVar == nil {
 		return nil
 	}
-	// The header's Next blocks are those of the test's arms, in the same
-	// order.
-	leaveIndex := -1
-	for i, next := range loop.Next {
-		if !IsInLoop(next, loop) {
-			if leaveIndex != -1 {
-				return nil
-			}
-			leaveIndex = i
-		}
-	}
+	leaveIndex := loop.leaveIndex()
 	if leaveIndex == -1 {
 		return nil
 	}
@@ -148,16 +138,7 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 	leaveUses := referencedIn(leave, bound)
 
 	// exit = (lambda (leaveUses') <leave>)
-	exitVar := MakeVariable("exit", nil)
-	exitParams := replaceReferences(leave, leaveUses)
-	exitLambda := MakeLambda("exit", JumpLambda, exitParams)
-	exitCall := MakeCall(LookupPrimop("let"), []*VariableT{exitVar})
-	exitCall.Inputs = make([]NodeT, 1)
-	InsertCallParent(lambda.Next[0], exitCall)
-	AttachLambda(exitCall, 0, exitLambda)
-	DetachNext(leave)
-	AttachNext(exitLambda, leave)
-	AttachNext(test, makeJump(exitVar, leaveUses), leaveIndex)
+	exitVar := makeExit(leave, leaveUses, lambda.Next[0])
 
 	// B = (lambda (bodyUses') <body>), with the jumps back to L jumping to
 	// L2 instead.
@@ -202,8 +183,49 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 	AttachLambda(letrec, 1, l2Lambda)
 	AttachNext(letrec, makeJump(bVar, bodyUses))
 	MarkChanged(test)
-	MarkChanged(exitCall)
 	return bLambda
+}
+
+// If the loop's header ends with a test that has two arms, one of which
+// goes on in the loop and the other of which leaves it, this is the index
+// of the one that leaves.  Otherwise it is -1.
+func (loop *LoopBlockT) leaveIndex() int {
+	// The header's Next blocks are those of the test's arms, in the same
+	// order.
+	if len(loop.End.Next) != 2 || IsInLoop(loop.Next[0], loop) == IsInLoop(loop.Next[1], loop) {
+		return -1
+	}
+	if IsInLoop(loop.Next[0], loop) {
+		return 1
+	}
+	return 0
+}
+
+// Moves 'arm', an arm of a conditional, to a jump lambda that is bound
+// just before 'before', and puts a jump to it in its place.  'uses' has
+// the variables that 'arm' uses that may not be bound at 'before', which
+// the jump passes to the lambda.  Returns the variable that the lambda is
+// bound to.
+func makeExit(arm *CallNodeT, uses []*VariableT, before *CallNodeT) *VariableT {
+	exitVar := MakeVariable("exit", nil)
+	exitLambda := MakeLambda("exit", JumpLambda, replaceReferences(arm, uses))
+	bindLambda(exitVar, exitLambda, before)
+	test := arm.Parent()
+	index := arm.Index()
+	DetachNext(arm)
+	AttachNext(exitLambda, arm)
+	AttachNext(test, makeJump(exitVar, uses), index)
+	MarkChanged(test)
+	return exitVar
+}
+
+// Binds 'vart' to 'lambda' with a let just before 'before'.
+func bindLambda(vart *VariableT, lambda *CallNodeT, before *CallNodeT) {
+	let := MakeCall(LookupPrimop("let"), []*VariableT{vart})
+	let.Inputs = make([]NodeT, 1)
+	InsertCallParent(before, let)
+	AttachLambda(let, 0, lambda)
+	MarkChanged(let)
 }
 
 // Whether 'node' is a lambda.

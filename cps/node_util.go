@@ -12,6 +12,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/s48/transform/util"
 )
 
 var _ = fmt.Sprintf // suppress '"fmt" imported and not used' error
@@ -409,6 +411,40 @@ func referencedIn(node *CallNodeT, vars []*VariableT) []*VariableT {
 	return used
 }
 
+// The variables that are used in 'calls', including in the calls after them
+// and in lambdas, and are bound outside of them, in the order that they are
+// first used.  Variables that aren't bound by a call, such as those of
+// packages, are left out.
+func freeVariables(calls ...*CallNodeT) []*VariableT {
+	free := []*VariableT{}
+	seen := util.NewSet[*VariableT]() // the variables in 'free' and those bound in 'calls'
+	var walk func(call *CallNodeT)
+	walk = func(call *CallNodeT) {
+		for _, output := range call.Outputs {
+			seen.Add(output)
+		}
+		for _, input := range call.Inputs {
+			switch input := input.(type) {
+			case *CallNodeT:
+				walk(input)
+			case *ReferenceNodeT:
+				vart := input.Variable
+				if vart.Binder != nil && !seen.Contains(vart) {
+					seen.Add(vart)
+					free = append(free, vart)
+				}
+			}
+		}
+		for _, next := range call.Next {
+			walk(next)
+		}
+	}
+	for _, call := range calls {
+		walk(call)
+	}
+	return free
+}
+
 // Replaces the references to each of 'vars' in 'node' with references to
 // a new copy of it, and returns the copies.
 func replaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
@@ -651,6 +687,16 @@ func isAncestor(node NodeT, ancestor NodeT) bool {
 	result := hasMarkedAncestor(node)
 	ancestor.SetFlag(0)
 	return result
+}
+
+// The number of ancestors that 'node' has.
+
+func treeDepth(node NodeT) int {
+	depth := 0
+	for parent := node.Parent(); !IsNil(parent); parent = parent.Parent() {
+		depth += 1
+	}
+	return depth
 }
 
 // Find the lowest ancestor of N that has a set flag
