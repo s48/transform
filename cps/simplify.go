@@ -437,7 +437,9 @@ func bindingPlace(node NodeT) *CallNodeT {
 // A parameter that is used only to compute the values passed for it
 // when the lambda is jumped to, such as a loop index that is no longer
 // used except to increment it, is removed along with those computations
-// (see removeSelfUpdates).
+// (see removeSelfUpdates).  One that is always passed the same variable is
+// replaced by that variable, which leaves it unused (see
+// substituteSameArgument).
 
 func RemoveUnusedInputs(top *CallNodeT) {
 	for {
@@ -464,6 +466,9 @@ func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 	unused := []int{}
 	for i, vart := range lambda.Outputs {
 		if !vart.IsUnused() {
+			substituteSameArgument(lambda, i)
+		}
+		if !vart.IsUnused() {
 			removeSelfUpdates(lambda, i)
 		}
 		if vart.IsUnused() {
@@ -486,6 +491,48 @@ func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 		MarkChanged(call)
 	}
 	return true
+}
+
+// If every jump to 'lambda', a jump lambda, passes the same variable for
+// its i'th parameter, replaces the parameter with that variable.  A jump
+// from inside 'lambda' may also pass the parameter itself, as that doesn't
+// change it.
+//
+// Besides saving a move, this shows other passes where the value comes
+// from.  In
+//
+//	for i < n {
+//	    i += 1
+//	    if f(i) { x += 1 }
+//	}
+//
+// both arms of the 'if' go on to the same lambda, passing it the new 'i',
+// and only once the lambda's parameter is gone can it be seen that each
+// trip through the loop adds one to 'i'.
+//
+// The variable has to be bound above 'lambda'.  Package variables, which
+// have no binder, are left alone, as each use of one has to load its
+// address while a parameter stays in a register.
+func substituteSameArgument(lambda *CallNodeT, i int) {
+	var arg NodeT
+	var value *VariableT
+	for _, ref := range LambdaBinding(lambda).Refs {
+		vart := ref.parent.InputVariable(i + 1)
+		if vart != nil && vart == lambda.Outputs[i] {
+			continue
+		}
+		if vart == nil || (value != nil && vart != value) {
+			return
+		}
+		arg = ref.parent.Inputs[i+1]
+		value = vart
+	}
+	if value == nil || value.Binder == nil ||
+		value.Binder == lambda.parent || !isAncestor(lambda.parent, value.Binder) {
+
+		return
+	}
+	Substitute(lambda.Outputs[i], arg, false)
 }
 
 // If the i'th parameter of 'lambda', a jump lambda, is used only to

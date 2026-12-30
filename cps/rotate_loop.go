@@ -21,12 +21,13 @@
 //	              (let ((exit (lambda (s2) <leave using s2>)))
 //	                H
 //	                (if (< i n)
-//	                    (letrec ((B (lambda (i3 s3) <body>[i3/i,s3/s,L2/L]))
-//	                             (L2 (lambda (i4 s4)
-//	                                   H4
-//	                                   (if (< i4 n)
-//	                                       (jump B i4 s4)
-//	                                       (jump exit s4)))))
+//	                    (letrec ((B (lambda (i3 s3)
+//	                                  (let ((L2 (lambda (i4 s4)
+//	                                              H4
+//	                                              (if (< i4 n)
+//	                                                  (jump B i4 s4)
+//	                                                  (jump exit s4)))))
+//	                                    <body>[i3/i,s3/s,L2/L]))))
 //	                      (jump B i s))
 //	                    (jump exit s))))))
 //	  ... (jump L 0 0) ...)
@@ -47,7 +48,7 @@
 // effects.  It must not bind lambdas, as those would have to be copied
 // too.
 //
-// A call just before the letrec that binds B and L2 is done only if the
+// A call just before the letrec that binds B is done only if the
 // loop's body is done at least once, which is where loop-invariant code
 // motion (see licm.go) moves calls to.
 
@@ -175,12 +176,12 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 		vart.Copy = nil
 	}
 
-	// (letrec ((B ...) (L2 ...)) (jump B bodyUses))
-	letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{bVar, l2Var})
-	letrec.Inputs = make([]NodeT, 2)
+	// (letrec ((B (lambda (bodyUses') (let ((L2 ...)) <body>)))) (jump B bodyUses))
+	letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{bVar})
+	letrec.Inputs = make([]NodeT, 1)
 	AttachNext(test, letrec, bodyIndex)
 	AttachLambda(letrec, 0, bLambda)
-	AttachLambda(letrec, 1, l2Lambda)
+	bindLambda(l2Var, l2Lambda, body)
 	AttachNext(letrec, makeJump(bVar, bodyUses))
 	MarkChanged(test)
 	return bLambda

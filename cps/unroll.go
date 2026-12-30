@@ -101,14 +101,8 @@ func (loop *LoopBlockT) unroll(blocks []*LoopBlockT) bool {
 		return false
 	}
 
+	loop.moveExits(exits)
 	letrec := lambda.Parent()
-	for _, exit := range exits {
-		if exit[0].IsLambda() {
-			moveLambdas(exit, lambda)
-		} else {
-			makeExit(exit[0], freeAndBoundIn(exit, lambda), letrec)
-		}
-	}
 	var next *VariableT // what the copy after this one is bound to
 	for i, value := range slices.Backward(counter.values) {
 		copied := CopyNodeTree(lambda).(*CallNodeT)
@@ -166,9 +160,9 @@ func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
 	if !isLimit || vart == nil || index == -1 {
 		return nil
 	}
-	start := loop.startLiteral(index)
+	start, isLiteral := loop.entryArgument(index).(*LiteralNodeT)
 	induction := loop.findInduction(index)
-	if start == nil || induction == nil ||
+	if !isLiteral || induction == nil ||
 		slices.ContainsFunc(induction.steps, func(step int64) bool {
 			return step != induction.steps[0]
 		}) {
@@ -197,19 +191,16 @@ func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
 	return nil
 }
 
-// The literal that every jump into the loop passes for its lambda's
-// parameter 'index', or nil if there isn't one.
-func (loop *LoopBlockT) startLiteral(index int) *LiteralNodeT {
+// The variable or literal that every jump into the loop passes for its
+// lambda's parameter 'index', or nil if they don't all pass the same one.
+func (loop *LoopBlockT) entryArgument(index int) NodeT {
 	first := loop.Entries[0].End.Inputs[index+1]
-	if !IsLiteralNode(first) {
-		return nil
-	}
 	for _, entry := range loop.Entries[1:] {
 		if !sameValue(first, entry.End.Inputs[index+1]) {
 			return nil
 		}
 	}
-	return first.(*LiteralNodeT)
+	return first
 }
 
 // Finds the exits, which are the code in the loop's lambda that isn't part
@@ -257,6 +248,19 @@ func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) ([][]*CallNodeT, int) {
 		return cmp.Compare(treeDepth(x[0]), treeDepth(y[0]))
 	})
 	return exits, size
+}
+
+// Moves 'exits', from findExits, to just before the call that binds the
+// loop's lambda.
+func (loop *LoopBlockT) moveExits(exits [][]*CallNodeT) {
+	lambda := loop.Start
+	for _, exit := range exits {
+		if exit[0].IsLambda() {
+			moveLambdas(exit, lambda)
+		} else {
+			makeExit(exit[0], freeAndBoundIn(exit, lambda), lambda.Parent())
+		}
+	}
 }
 
 // Moves 'lambdas', jump lambdas in 'from' that are bound by the same let or
