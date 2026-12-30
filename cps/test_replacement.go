@@ -10,7 +10,9 @@
 // values, p = x*i + y, against x*n + y, leaves 'i' used only to compute
 // its own next value, and RemoveUnusedInputs then removes it.  For
 // example, a loop over s[i] tests the pointer to s[i] against the
-// address of s[n].
+// address of s[n].  The reduced value must have a constant coefficient, as
+// a test needs to know whether x is positive or negative.  A variable x
+// might even be zero, and then p never reaches x*n + y.
 //
 // A test may also be of one of the increments of 'i', i + s, as it is in
 // a loop whose test is at the bottom, after the increment.  The test
