@@ -55,14 +55,17 @@ const maxUnrolledSize = 300
 // it.  Returns false, changing nothing, if there are none to unroll.
 // Otherwise 'top' needs to be resimplified, after which there may be more
 // loops to unroll, including the one that the unrolled loop was in.
-func UnrollLoop(top *CallNodeT) bool {
+//
+// If 'mayGrow' is false then only the loops that are done at most once are
+// unrolled, as these are replaced by less code than they had.
+func UnrollLoop(top *CallNodeT, mayGrow bool) bool {
 	for _, proc := range AllLambdas(top) {
 		if proc.CallType != ProcLambda {
 			continue
 		}
 		blocks, headers := FindLoopBlocks(proc, MakeLoopBlock)
 		for _, loop := range headers {
-			if loop.unroll(blocks) {
+			if loop.unroll(blocks, mayGrow) {
 				return true
 			}
 		}
@@ -79,7 +82,7 @@ func UnrollLoop(top *CallNodeT) bool {
 // before its test are copied.  Any other loop is unrolled only if it has
 // no loops in it.  If the inner loops can be unrolled then this one can be
 // considered once they have been.
-func (loop *LoopBlockT) unroll(blocks []*LoopBlockT) bool {
+func (loop *LoopBlockT) unroll(blocks []*LoopBlockT, mayGrow bool) bool {
 	lambda := loop.Start
 	loopVar := LambdaBinding(lambda)
 	if loopVar == nil || len(lambda.Parent().Inputs) != 1 {
@@ -97,7 +100,7 @@ func (loop *LoopBlockT) unroll(blocks []*LoopBlockT) bool {
 	trips := len(counter.values) - 1
 	if 1 < trips {
 		maxSize := maxUnrolledSize / trips
-		if 0 < len(loop.LoopChildren) ||
+		if !mayGrow || 0 < len(loop.LoopChildren) ||
 			maxSize < CodeSize(lambda, maxSize, slices.Concat(exits...)...) {
 
 			return false

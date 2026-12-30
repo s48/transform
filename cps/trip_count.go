@@ -3,12 +3,13 @@
 
 // Finding how many times a loop is done.
 //
-// This is for loops where one of the loop lambda's parameters changes by the
-// same amount on every trip and is compared, on every trip, with a limit
-// that doesn't change.  Neither the parameter's first value nor the limit
-// needs to be known, just the distance between them.  For example, a loop
-// over 64 elements of a slice, starting with element x, tests a pointer
-// that starts as data + x against a limit of data + (x + 63).
+// This is for loops where one of the loop lambda's parameters changes
+// by the same amount on every trip and is compared, on every trip,
+// with a limit that doesn't change.  Neither the parameter's first
+// value nor the limit needs to be known for the number to be, just
+// the distance between them.  For example, a loop over 64 elements of
+// a slice, starting with element x, tests a pointer that starts as
+// data + x against a limit of data + (x + 63).
 
 package cps
 
@@ -23,22 +24,35 @@ import (
 // weren't known.  This only limits how long the counting takes.
 const maxTripCount = 1 << 16
 
-// A test that is done on every trip through a loop, and the index of its arm
-// that goes on in the loop.  The arm isn't kept itself because it may be
-// another of the loop's tests, which can be replaced.
+// A test that is done on every trip through a loop and that compares a value
+// that is stepped with a limit that doesn't change.  Let p be the loop
+// lambda's parameter 'paramIndex'.  The jump back passes p + 'step' for it,
+// and the value that is tested is either p, and 'offset' is zero, or
+// p + 'step', and 'offset' is 'step'.
 type loopTestT struct {
-	call     *CallNodeT
-	armIndex int
+	call        *CallNodeT
+	testedIndex int // which input of 'call' is the value that is tested
+	// Which arm of 'call' goes on in the loop.  The arm isn't kept itself
+	// because it may be another of the loop's tests, which can be replaced.
+	armIndex   int
+	paramIndex int
+	offset     int64
+	step       int64
+	// The number of times that the loop is done if only this test leaves
+	// it, or zero if this isn't known.
+	trips int
 }
 
-// The number of times that the loop is done each time that it is entered,
-// if it isn't left early, and the tests that decide this.  The number is
-// zero if it isn't known.  The loop must have no loops in it.
+// The input of the test that the tested value is compared with.
+func (test *loopTestT) limit() NodeT {
+	return test.call.Inputs[1-test.testedIndex]
+}
+
+// The loop's tests (see loopTestT).  The loop must have no loops in it.
 //
 // The loop must have only one jump back.  Each of the loop lambda's
 // parameters is matched with the argument that the jump passes for it, to
 // find those where:
-//   - The jumps into the loop all pass the same value for the parameter.
 //   - The argument is the parameter plus a constant, the step.
 //   - Either the parameter or the argument is compared with a value that is
 //     bound outside the loop.
@@ -46,27 +60,17 @@ type loopTestT struct {
 //     on every trip.  The other arm must then leave the loop, as it can't
 //     get to the jump back.
 //
-// There can be several such tests, as in
-//
-//	for i, j := 0, m; i < 40 && j != m+64; i, j = i+1, j+1 { ... }
-//
-// and the loop is left by the first of them to go the other way, so the
-// number is the smallest of theirs.  None of them leaves the loop before
-// the last trip.
-//
 // It doesn't matter what other conditionals there are.  They might leave
 // the loop early, but until then the tests go the same way each time as
 // they would without them.
-func (loop *LoopBlockT) tripCount() (int, []loopTestT) {
+func (loop *LoopBlockT) findTests() []*loopTestT {
+	tests := []*loopTestT{}
 	if len(loop.BackEdges) != 1 {
-		return 0, nil
+		return tests
 	}
-	trips := 0
-	tests := []loopTestT{}
 	jump := loop.BackEdges[0].End
 	for i, param := range loop.Start.Outputs {
-		start := loop.entryArgument(i)
-		if param == nil || start == nil {
+		if param == nil {
 			continue
 		}
 		base, step, isInt := splitOffset(jump.Inputs[i+1])
@@ -75,77 +79,102 @@ func (loop *LoopBlockT) tripCount() (int, []loopTestT) {
 		}
 		addTests := func(tested *VariableT, offset int64) {
 			for _, ref := range tested.Refs {
-				testTrips, armIndex := loop.testTripCount(ref, start, offset, step)
-				if testTrips == 0 {
+				armIndex := loop.testArm(ref)
+				if armIndex == -1 {
 					continue
 				}
-				if trips == 0 || testTrips < trips {
-					trips = testTrips
+				test := &loopTestT{
+					call:        ref.Parent(),
+					testedIndex: ref.Index(),
+					armIndex:    armIndex,
+					paramIndex:  i,
+					offset:      offset,
+					step:        step,
 				}
-				tests = append(tests, loopTestT{call: ref.Parent(), armIndex: armIndex})
+				test.trips = test.countTrips(loop.entryArgument(i))
+				tests = append(tests, test)
 			}
 		}
 		addTests(param, 0)
 		addTests(jump.InputVariable(i+1), step)
 	}
-	return trips, tests
+	return tests
 }
 
 // If 'tested' is an input of a test that is done on every trip through the
 // loop and that compares it with a value that is bound outside the loop,
-// returns the number of times that the loop is done if only that test
-// leaves it, and the index of the test's arm that goes on in the loop.
-// Otherwise, or if the number isn't known, the number is zero.  The value
-// of 'tested' is 'start' + 'offset' on the first trip and goes up by 'step'
-// on each one after that.
-func (loop *LoopBlockT) testTripCount(
-	tested *ReferenceNodeT,
-	start NodeT,
-	offset int64,
-	step int64,
-) (int, int) {
+// this is the index of the test's arm that goes on in the loop.  Otherwise
+// it is -1.
+func (loop *LoopBlockT) testArm(tested *ReferenceNodeT) int {
 	test := tested.Parent()
-	comparison := CallComparison(test)
-	if comparison == token.ILLEGAL || len(test.Next) != 2 {
-		return 0, 0
+	if CallComparison(test) == token.ILLEGAL || len(test.Next) != 2 ||
+		!loop.isBoundOutside(test.Inputs[1-tested.Index()]) {
+
+		return -1
 	}
-	limit := test.Inputs[1-tested.Index()]
-	armIndex := slices.IndexFunc(test.Next, func(arm *CallNodeT) bool {
+	return slices.IndexFunc(test.Next, func(arm *CallNodeT) bool {
 		return dominates(arm.Block.(*LoopBlockT), loop.BackEdges[0])
 	})
-	if armIndex == -1 || !loop.isBoundOutside(limit) {
-		return 0, 0
+}
+
+// The number of times that a loop with these tests is done each time that it
+// is entered, if it isn't left early, or zero if this isn't known.
+//
+// There can be several tests whose counts are known, as in
+//
+//	for i, j := 0, m; i < 40 && j != m+64; i, j = i+1, j+1 { ... }
+//
+// and the loop is left by the first of them to go the other way, so the
+// number is the smallest of theirs.  None of them leaves the loop before
+// the last trip.
+func tripCount(tests []*loopTestT) int {
+	trips := 0
+	for _, test := range tests {
+		if test.trips != 0 && (trips == 0 || test.trips < trips) {
+			trips = test.trips
+		}
 	}
+	return trips
+}
+
+// The number of times that the loop is done if only this test leaves it, or
+// zero if this isn't known.  'start' is what every jump into the loop passes
+// for the parameter, or nil if they don't all pass the same thing.
+func (test *loopTestT) countTrips(start NodeT) int {
+	if start == nil {
+		return 0
+	}
+	limit := test.limit()
 	startToLimit, isKnown := distance(start, limit)
 	if !isKnown {
-		return 0, 0
+		return 0
 	}
-
-	past := offset - startToLimit // how far 'tested' is past the limit
+	comparison := CallComparison(test.call)
+	past := test.offset - startToLimit // how far the tested value is past the limit
 	trips := 1
 	for {
 		holds := false
 		switch {
 		case comparison == token.EQL:
 			holds = past == 0
-		case tested.Index() == 0:
+		case test.testedIndex == 0:
 			holds = past < 0
 		default:
 			holds = 0 < past
 		}
-		if holds != (armIndex == 0) {
+		if holds != (test.armIndex == 0) {
 			break
 		}
 		trips += 1
 		if maxTripCount < trips {
-			return 0, 0
+			return 0
 		}
-		past += step
+		past += test.step
 	}
-	if comparison == token.LSS && !isOrdered(start, limit, offset, step, trips) {
-		return 0, 0
+	if comparison == token.LSS && !isOrdered(start, limit, test.offset, test.step, trips) {
+		return 0
 	}
-	return trips, armIndex
+	return trips
 }
 
 // Whether 'start' + 'offset' + j*'step' and 'limit' compare the same way as

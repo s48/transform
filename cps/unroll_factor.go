@@ -5,12 +5,13 @@
 //
 // A loop that is done too many times to be replaced by copies (see
 // unroll.go) is made to do several iterations at a time, with one test for
-// all of them.  This is done only if the number of times that the loop is
-// done is known and is a multiple of the factor, so that it can only end
-// after the last of these iterations.
+// all of them.  If the number of times that the loop is done is known and is
+// a multiple of the factor then it can only end after the last of these
+// iterations.  That is what is described here.  Other loops need a second
+// loop for the iterations that are left over (see unroll_groups.go).
 //
 // The test is usually at the bottom, which is where RotateLoops puts it, but
-// it can be anywhere that every trip goes through (see tripCount).  For a
+// it can be anywhere that every trip goes through (see findTests).  For a
 // loop lambda L with parameters p and s, unrolling
 //
 //	(letrec ((L (lambda (p s)
@@ -75,7 +76,7 @@ func UnrollLoopsByFactor(top *CallNodeT) bool {
 					return false
 				}
 				done.Add(loop.Start)
-				return loop.unrollByFactor(blocks)
+				return loop.unrollByFactor(blocks, done)
 			})
 			if index == -1 {
 				break
@@ -86,46 +87,68 @@ func UnrollLoopsByFactor(top *CallNodeT) bool {
 }
 
 // Unrolls the loop, or returns false, changing nothing, if it has loops in
-// it, the number of trips isn't known, or there is no factor for it.  'blocks'
-// has all of the blocks in the loop's procedure, as FindLoopBlocks returns
-// them.
-func (loop *LoopBlockT) unrollByFactor(blocks []*LoopBlockT) bool {
+// it, it has no suitable test, or there is no factor for it.  'blocks' has
+// all of the blocks in the loop's procedure, as FindLoopBlocks returns them.
+// If this makes a second loop then its lambda is added to 'done'.
+func (loop *LoopBlockT) unrollByFactor(blocks []*LoopBlockT, done util.SetT[*CallNodeT]) bool {
 	lambda := loop.Start
 	loopVar := LambdaBinding(lambda)
 	if 0 < len(loop.LoopChildren) || loopVar == nil || len(lambda.Parent().Inputs) != 1 {
 		return false
 	}
-	trips, tests := loop.tripCount()
+	tests := loop.findTests()
+	if len(tests) == 0 {
+		return false
+	}
 	exits := loop.findExits(blocks)
 	// A loop that is over the limit is too large for a factor of two.
 	size := CodeSize(lambda, maxFactorSize/2, slices.Concat(exits...)...)
-	factor := min(maxUnrollFactor, trips-1, maxFactorSize/size)
+	maxFactor := min(maxUnrollFactor, maxFactorSize/size)
+	trips := tripCount(tests)
+	factor := min(maxFactor, trips-1)
 	for 1 < factor && trips%factor != 0 {
 		factor -= 1
 	}
 	if factor < 2 {
-		return false
+		grouped := loop.unrollInGroups(tests, trips, maxFactor, exits)
+		if grouped == nil {
+			return false
+		}
+		done.Add(grouped)
+		return true
 	}
 
 	loop.moveExits(exits)
 	// Only the last copy keeps the tests that decide the number of trips.
 	last := CopyNodeTree(lambda).(*CallNodeT)
 	for _, test := range tests {
-		ReplaceNext(test.call, DetachNext(test.call.Next[test.armIndex]))
+		if test.trips != 0 {
+			ReplaceNext(test.call, DetachNext(test.call.Next[test.armIndex]))
+		}
 	}
 	copies := []*CallNodeT{lambda}
 	for len(copies) < factor-1 {
 		copies = append(copies, CopyNodeTree(lambda).(*CallNodeT))
 	}
-	copies = append(copies, last)
-	for i, copied := range copies[:factor-1] {
-		// The loop has one jump back, so this copy of it does too.
-		ref := loopVar.Refs[slices.IndexFunc(loopVar.Refs,
-			func(ref *ReferenceNodeT) bool { return isAncestor(ref, copied) })]
-		next := MakeVariable(lambda.Name, nil)
-		jump := ref.Parent()
-		ReplaceInput(ref, MakeReferenceNode(next))
+	chainCopies(loopVar, append(copies, last))
+	return true
+}
+
+// Makes each of 'copies' but the last, which are copies of a loop's lambda,
+// jump to the next one instead of to 'loopVar'.  Each one is bound just
+// before the jump to it.  The loop has one jump back, so each copy does too.
+func chainCopies(loopVar *VariableT, copies []*CallNodeT) {
+	for i, copied := range copies[:len(copies)-1] {
+		jump := jumpIn(loopVar, copied)
+		next := MakeVariable(copied.Name, nil)
+		ReplaceInput(jump.Inputs[0], MakeReferenceNode(next))
 		bindLambda(next, copies[i+1], jump)
 	}
-	return true
+}
+
+// The first jump to 'lambdaVar' that is in 'lambda'.
+func jumpIn(lambdaVar *VariableT, lambda *CallNodeT) *CallNodeT {
+	index := slices.IndexFunc(lambdaVar.Refs,
+		func(ref *ReferenceNodeT) bool { return isAncestor(ref, lambda) })
+	return lambdaVar.Refs[index].Parent()
 }
