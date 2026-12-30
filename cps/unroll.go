@@ -46,10 +46,10 @@ import (
 )
 
 // A loop that is done more than once is unrolled only if this is at least
-// the number of calls in the loop times the number of times that it is
-// done.  Unrolling trades code size for speed.  This allows both loops of
-// a 3x3 convolution filter to be unrolled, which takes 276.
-const maxUnrolledCalls = 300
+// the loop's size (see CodeSize) times the number of times that it is done.
+// Unrolling trades code size for speed.  This allows both loops of
+// a 3x3 convolution filter to be unrolled, which takes 264.
+const maxUnrolledSize = 300
 
 // Unrolls one of the loops in 'top', a procedure, or in the procedures in
 // it.  Returns false, changing nothing, if there are none to unroll.
@@ -93,12 +93,15 @@ func (loop *LoopBlockT) unroll(blocks []*LoopBlockT) bool {
 	if counter == nil {
 		return false
 	}
-	exits, size := loop.findExits(blocks)
+	exits := loop.findExits(blocks)
 	trips := len(counter.values) - 1
-	if 1 < trips &&
-		(0 < len(loop.LoopChildren) || maxUnrolledCalls < size*trips) {
+	if 1 < trips {
+		maxSize := maxUnrolledSize / trips
+		if 0 < len(loop.LoopChildren) ||
+			maxSize < CodeSize(lambda, maxSize, slices.Concat(exits...)...) {
 
-		return false
+			return false
+		}
 	}
 
 	loop.moveExits(exits)
@@ -142,7 +145,7 @@ type counterT struct {
 }
 
 // The loop's counter, or nil if it has none, or if the loop is done more
-// than maxUnrolledCalls times.  'leaveIndex' is the arm of the loop's test
+// than maxUnrolledSize times.  'leaveIndex' is the arm of the loop's test
 // that leaves the loop.
 func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
 	test := loop.End
@@ -172,7 +175,7 @@ func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
 	counter := &counterT{index: index, typ: start.Type}
 	value := start.Constant()
 	step := constant.MakeInt64(induction.steps[0])
-	for len(counter.values) <= maxUnrolledCalls {
+	for len(counter.values) <= maxUnrolledSize {
 		counter.values = append(counter.values, value)
 		holds := false
 		if side == 0 {
@@ -204,10 +207,9 @@ func (loop *LoopBlockT) entryArgument(index int) NodeT {
 }
 
 // Finds the exits, which are the code in the loop's lambda that isn't part
-// of the loop, and the number of calls that are left in the lambda once
-// they have been moved out.  Each exit is either an arm of a conditional or
-// the jump lambdas that are bound by one let or letrec.  'blocks' has all
-// of the blocks in the loop's procedure, as FindLoopBlocks returns them.
+// of the loop.  Each exit is either an arm of a conditional or the jump
+// lambdas that are bound by one let or letrec.  'blocks' has all of the
+// blocks in the loop's procedure, as FindLoopBlocks returns them.
 //
 // All of the exits can be moved.  They can't jump to a lambda that is in
 // the loop, as they would then be in the loop themselves, and any other
@@ -220,9 +222,8 @@ func (loop *LoopBlockT) entryArgument(index int) NodeT {
 //
 // An arm that is only a jump or a return is left where it is, as it is no
 // larger than the jump that would replace it.
-func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) ([][]*CallNodeT, int) {
+func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) [][]*CallNodeT {
 	exits := [][]*CallNodeT{}
-	size := countCalls(loop.Start)
 	for _, block := range blocks {
 		start := block.Start
 		parent := start.Parent()
@@ -231,7 +232,6 @@ func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) ([][]*CallNodeT, int) {
 
 			continue
 		}
-		size -= countCalls(start)
 		exit := []*CallNodeT{start}
 		if parent.Primop.Name() == "letrec" {
 			// The simplifier has split each letrec so that every lambda in
@@ -247,7 +247,7 @@ func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) ([][]*CallNodeT, int) {
 	slices.SortStableFunc(exits, func(x, y []*CallNodeT) int {
 		return cmp.Compare(treeDepth(x[0]), treeDepth(y[0]))
 	})
-	return exits, size
+	return exits
 }
 
 // Moves 'exits', from findExits, to just before the call that binds the
@@ -309,19 +309,4 @@ func freeAndBoundIn(calls []*CallNodeT, lambda *CallNodeT) []*VariableT {
 	return Filter(
 		func(vart *VariableT) bool { return isAncestor(vart.Binder, lambda) },
 		freeVariables(calls...))
-}
-
-// The number of calls in 'call' and the calls after it, including those in
-// lambdas.
-func countCalls(call *CallNodeT) int {
-	count := 1
-	for _, input := range call.Inputs {
-		if IsCallNode(input) {
-			count += countCalls(input.(*CallNodeT))
-		}
-	}
-	for _, next := range call.Next {
-		count += countCalls(next)
-	}
-	return count
 }

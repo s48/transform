@@ -50,10 +50,10 @@ import (
 // iteration saves.
 const maxUnrollFactor = 8
 
-// The most calls that a loop can have after it is unrolled, not counting
-// those that the simplifier then removes.  This allows a dot product of two
-// slices, which is 13 calls, to be unrolled by eight.
-const maxFactorCalls = 120
+// The largest size (see CodeSize) that a loop can have after it is unrolled,
+// including the calls that the simplifier then removes.  This allows a dot
+// product of two slices, whose size is 12, to be unrolled by eight.
+const maxFactorSize = 120
 
 // Unrolls the innermost loops in 'top', a procedure, and in the procedures
 // in it, by the largest factors that they allow.  Returns true if anything
@@ -96,8 +96,10 @@ func (loop *LoopBlockT) unrollByFactor(blocks []*LoopBlockT) bool {
 		return false
 	}
 	trips, tests := loop.tripCount()
-	exits, size := loop.findExits(blocks)
-	factor := min(maxUnrollFactor, trips-1, maxFactorCalls/size)
+	exits := loop.findExits(blocks)
+	// A loop that is over the limit is too large for a factor of two.
+	size := CodeSize(lambda, maxFactorSize/2, slices.Concat(exits...)...)
+	factor := min(maxUnrollFactor, trips-1, maxFactorSize/size)
 	for 1 < factor && trips%factor != 0 {
 		factor -= 1
 	}

@@ -3,11 +3,9 @@
 
 // Deciding which package procedures to inline.
 //
-// A procedure is inlined where it is called if it is small and not
-// recursive.  For now its size is the number of its calls, with a lower
-// limit on the number of procedures it calls.  Ultimately each primop
-// should have a cost, as a procedure call costs much more than, say, a
-// type conversion.
+// A procedure is inlined where it is called if it is small (see cost.go) and
+// not recursive.  There is a lower limit on the number of procedures that it
+// calls, as a procedure call is much larger than, say, a type conversion.
 
 package cps
 
@@ -18,40 +16,21 @@ import (
 	"github.com/s48/transform/util"
 )
 
-const maxInlineCalls = 16
+const maxInlineSize = 16
 const maxInlineProcCalls = 2
 
 // Whether 'proc' is small enough to be inlined.
 func IsSmallProc(proc *CallNodeT) bool {
-	calls := 0
-	procCalls := 0
-	isSmall := true
-	var walkCalls func(call *CallNodeT)
-	walkCalls = func(call *CallNodeT) {
-		if !isSmall {
-			return
-		}
-		if !call.IsLambda() {
-			calls += 1
-			if call.IsProcCall() {
-				procCalls += 1
-			}
-			if maxInlineCalls < calls || maxInlineProcCalls < procCalls {
-				isSmall = false
-				return
-			}
-		}
-		for _, input := range call.Inputs {
-			if IsCallNode(input) {
-				walkCalls(input.(*CallNodeT))
-			}
-		}
-		for _, next := range call.Next {
-			walkCalls(next)
-		}
+	if maxInlineSize < CodeSize(proc, maxInlineSize) {
+		return false
 	}
-	walkCalls(proc)
-	return isSmall
+	procCalls := 0
+	WalkCalls(proc, func(call *CallNodeT) {
+		if !call.IsLambda() && call.IsProcCall() {
+			procCalls += 1
+		}
+	})
+	return procCalls <= maxInlineProcCalls
 }
 
 // Calls 'visit' on each call in the tree 'call', including lambdas, a
