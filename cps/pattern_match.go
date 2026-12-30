@@ -621,6 +621,17 @@ func (match *patternMatchT) evaluateExpression(
 	panic(fmt.Sprintf("pattern rule %s: odd expression", match.rule.text))
 }
 
+// Returns n, and whether there is one, such that 'value', an integer, is
+// 2^n.
+func PowerOfTwo(value constant.Value) (int, bool) {
+	if constant.Sign(value) <= 0 {
+		return 0, false
+	}
+	log := constant.BitLen(value) - 1
+	power := constant.Shift(constant.MakeInt64(1), token.SHL, uint(log))
+	return log, constant.Compare(value, token.EQL, power)
+}
+
 // The functions return false if they don't apply to their arguments.
 type expressionFunctionT func(args []expressionValueT) (expressionValueT, bool)
 
@@ -690,6 +701,20 @@ func init() {
 		}
 		_, signed := typ.IntegerSize()
 		return expressionValueT{value: constant.MakeBool(signed)}, true
+	}
+	expressionFunctions["powerOfTwo"] = func(args []expressionValueT) (expressionValueT, bool) {
+		if !integerArgs(args, 1) {
+			return expressionValueT{}, false
+		}
+		_, isPower := PowerOfTwo(args[0].value)
+		return expressionValueT{value: constant.MakeBool(isPower)}, true
+	}
+	expressionFunctions["log2"] = func(args []expressionValueT) (expressionValueT, bool) {
+		if !integerArgs(args, 1) {
+			return expressionValueT{}, false
+		}
+		log, isPower := PowerOfTwo(args[0].value)
+		return expressionValueT{constant.MakeInt64(int64(log)), args[0].typ}, isPower
 	}
 	expressionFunctions["and"] = logicalExpressionFunction(true)
 	expressionFunctions["or"] = logicalExpressionFunction(false)

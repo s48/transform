@@ -6,11 +6,14 @@ package backend
 import (
 	"cmp"
 	"slices"
+
+	"github.com/s48/transform/util"
 )
 
 // Ordering a procedure's blocks using the number of times that each was
-// executed in a profiled run, so that the jumps and branches that are
-// taken most often become fall throughs.
+// executed in a profiled run, or an estimate of it if there was none, so
+// that the jumps and branches that are taken most often become fall
+// throughs.
 //
 // The blocks that are laid out are those that have labels: the first
 // block, which is the procedure's entry, and every block that is not
@@ -45,6 +48,82 @@ func haveCounts[T any](blocks []*CodeBlockT[T]) bool {
 		}
 	}
 	return true
+}
+
+// The estimated number of trips around a loop each time it is entered.
+const estimatedTrips = 10
+
+// Gives each of 'blocks', a procedure's blocks with their loops found, an
+// estimate of the number of times that it is executed.  The first block, the
+// entry, gets a large number, as the others' counts are fractions of it.
+// Each count is divided among the blocks that are executed next: a loop is
+// left on one trip in estimatedTrips, and otherwise the arms of a
+// conditional are equally likely.  A loop's header is executed
+// estimatedTrips times for each time that the loop is entered.
+//
+// Only the order of the counts matters, and mostly for blocks that are near
+// each other, so these needn't be close to the real ones.  What does matter
+// is that a join has a larger count than any one of the blocks that jump to
+// it, so that one of them falls through to it, and that a loop's blocks have
+// larger counts than those that are reached by leaving it, so that these
+// aren't placed among them.
+func estimateCounts[T any](blocks []*CodeBlockT[T]) {
+	const entryCount = 1 << 20
+	const maxCount = 1 << 58 // small enough to multiply by estimatedTrips
+	order := reversePostorder(blocks[0])
+	for _, block := range blocks {
+		block.Count = 0
+	}
+	blocks[0].Count = entryCount
+	// Every block comes after those that go to it, other than by jumping
+	// back to a loop's header, so its count is complete when it is reached.
+	// The jumps back are already in a header's count.
+	for _, block := range order {
+		if block == block.LoopHeader {
+			block.Count = min(block.Count, maxCount) * estimatedTrips
+		}
+		switch len(block.Next) {
+		case 1: // a jump, which is the only way to go back to a header
+			next := block.Next[0]
+			if !slices.Contains(next.BackEdges, block) {
+				next.Count += block.Count
+			}
+		case 2: // a conditional
+			// Nothing else goes to an arm, so it is in no loop that the
+			// conditional isn't in, and is in fewer if it leaves one.  At
+			// most one of the arms does, as the other has to lead back to
+			// the header.
+			first, second := block.Next[0], block.Next[1]
+			count := block.Count / 2
+			if first.LoopDepth < block.LoopDepth {
+				count = block.Count / estimatedTrips
+			} else if second.LoopDepth < block.LoopDepth {
+				count = block.Count - block.Count/estimatedTrips
+			}
+			first.Count = count
+			second.Count = block.Count - count
+		}
+	}
+}
+
+// The blocks that can be reached from 'entry', each before all of those that
+// it goes to except for the headers of loops when reached through back edges.
+func reversePostorder[T any](entry *CodeBlockT[T]) []*CodeBlockT[T] {
+	seen := util.NewSet[*CodeBlockT[T]]()
+	order := []*CodeBlockT[T]{}
+	var visit func(block *CodeBlockT[T])
+	visit = func(block *CodeBlockT[T]) {
+		seen.Add(block)
+		for _, next := range block.Next {
+			if !seen.Contains(next) {
+				visit(next)
+			}
+		}
+		order = append(order, block)
+	}
+	visit(entry)
+	slices.Reverse(order)
+	return order
 }
 
 // The labeled blocks that 'block' goes to, in the order of its last

@@ -119,7 +119,8 @@ type patternRuleParserT struct {
 // variable, a single capital letter, which matches any type but must
 // match the same type each time it appears.  In expressions (T e) is e
 // converted to T, wrapped to T's range, and (size T) and (signed T) are
-// T's size in bytes and whether it is signed.
+// T's size in bytes and whether it is signed.  (powerOfTwo e) is whether e
+// is 2^n for some n, and (log2 e) is that n.
 //
 // 'convert' matches a call to any conversion primop.  A 'convert' in an
 // output must be given a type, as in (T (convert x)), and is a call to

@@ -44,7 +44,7 @@ func Assemble[T any](
 	counts cps.BlockCountsT,
 	generator CodeGeneratorT[T],
 ) []*CodeBlockT[T] {
-	blocks, headers := cps.FindLoopBlocks(top, makeCodeBlock[T])
+	blocks, _ := cps.FindLoopBlocks(top, makeCodeBlock[T])
 	cps.SetBlockCounts(blocks, counts)
 	for _, block := range blocks {
 		totalSize := 0
@@ -63,12 +63,10 @@ func Assemble[T any](
 		}
 		block.size = totalSize
 	}
-	if haveCounts(blocks) {
-		blocks = orderByCounts(blocks)
-	} else {
-		gatherLoops(blocks, headers)
-		blocks = rotateLoops(blocks, headers)
+	if !haveCounts(blocks) {
+		estimateCounts(blocks)
 	}
+	blocks = orderByCounts(blocks)
 	// Jumps and branches to an empty block that ends with a jump go to
 	// where that jump goes instead, so the block could only be reached by
 	// falling into it.  That would cost as much as jumping to where it
@@ -115,76 +113,6 @@ func Assemble[T any](
 			instsLoc := &insts[len(insts)-1]
 			*instsLoc = append(*instsLoc, moreInsts...)
 		}
-	}
-	return blocks
-}
-
-// Reorders 'blocks' so that each loop's blocks are together, with the
-// blocks that were between them put after the last of them.  The blocks
-// in between are ones that are reached by leaving the loop.  They are run
-// once for each time that the loop is entered, and leaving them there can
-// cost a jump around them in every iteration.  For example, the block
-// that reloads registers when a loop exits is often next to the block
-// that jumps back, which is where rotateLoops puts the header, and the
-// header then can't fall through to the rest of the loop.
-//
-// Outer loops are done first, so that a block moved out of an inner loop
-// is still among the blocks of the outer loops that it is in.  Otherwise
-// the order doesn't change.  In particular, the first block stays first.
-// 'headers' are the loop headers among 'blocks'.
-func gatherLoops[T any](blocks []*CodeBlockT[T], headers []*CodeBlockT[T]) {
-	outerFirst := slices.Clone(headers)
-	slices.SortStableFunc(outerFirst, func(x, y *CodeBlockT[T]) int {
-		return x.LoopDepth - y.LoopDepth
-	})
-	for _, header := range outerFirst {
-		isInside := func(block *CodeBlockT[T]) bool { return cps.IsInLoop(block, header) }
-		isOutside := func(block *CodeBlockT[T]) bool { return !isInside(block) }
-		rest := blocks[slices.IndexFunc(blocks, isInside):]
-		inside := cps.Filter(isInside, rest)
-		outside := cps.Filter(isOutside, rest)
-		copy(rest, slices.Concat(inside, outside))
-	}
-}
-
-// Moves each loop's header block, when it ends with a branch, to just
-// after the block that jumps back to it, so that a loop whose header
-// tests for leaving it has one branch per iteration instead of a branch
-// at the top and a jump at the bottom:
-//
-//	header:                      j header
-//	  bge  i,n,exit            body:
-//	body:                        ...
-//	  ...                ->    header:
-//	  j    header                blt  i,n,body
-//	exit:                      exit:
-//
-// Entering the loop then takes a jump to the header, once.  A header
-// that ends with a jump gains nothing from this, as it would then need
-// a jump to the block that used to follow it.  If several blocks jump
-// back to the header, it goes after the last of them.  The first block,
-// the procedure's entry, stays first.  'headers' are the loop headers among
-// 'blocks'.
-func rotateLoops[T any](blocks []*CodeBlockT[T], headers []*CodeBlockT[T]) []*CodeBlockT[T] {
-	for _, header := range headers {
-		if header == blocks[0] || !header.hasBranch {
-			continue
-		}
-		latch := -1
-		for i, block := range blocks {
-			if slices.Contains(header.BackEdges, block) {
-				latch = i
-			}
-		}
-		if latch < 0 {
-			continue
-		}
-		at := slices.Index(blocks, header)
-		blocks = slices.Insert(blocks, latch+1, header)
-		if latch < at {
-			at += 1
-		}
-		blocks = slices.Delete(blocks, at, at+1)
 	}
 	return blocks
 }

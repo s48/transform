@@ -38,8 +38,8 @@ type GenericLoopBlockT[B comparable] struct {
 	LoopDepth int
 
 	// The number of times that the block was executed in a profiled run,
-	// if HasCount (see SetBlockCounts).  FindLoops leaves these as they
-	// are.
+	// if HasCount (see SetBlockCounts).  If not, an analysis may put an
+	// estimate in Count.  FindLoops leaves these as they are.
 	Count    uint64
 	HasCount bool
 

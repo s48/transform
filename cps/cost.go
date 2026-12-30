@@ -9,9 +9,9 @@
 // and how long it takes, which can be quite different.  A loop that copies
 // memory is only a few instructions but may take a long time.
 //
-// There is no code for a jump lambda itself, so these aren't counted, but a
-// proc lambda may need a closure, and there is code to make that (see
-// closureCost).
+// There is no code for a jump lambda itself, or for a let or letrec that
+// binds only jump lambdas, so these aren't counted.  A proc lambda may need
+// a closure, and there is code to make that (see closureCost).
 
 package cps
 
@@ -32,7 +32,7 @@ func CodeSize(call *CallNodeT, limit int, except ...*CallNodeT) int {
 		if node.Flag() == 1 || limit < size {
 			return
 		}
-		if !node.IsLambda() {
+		if !node.IsLambda() && !bindsOnlyJumpLambdas(node) {
 			size += 1
 		}
 		for _, input := range node.Inputs {
@@ -75,7 +75,7 @@ func LoopTime(proc *CallNodeT) int {
 	WalkCalls(proc, func(call *CallNodeT) {
 		switch {
 		case !call.IsLambda():
-			if isInLoop(call) {
+			if isInLoop(call) && !bindsOnlyJumpLambdas(call) {
 				time += 1
 			}
 		case call.CallType == ProcLambda && call != proc:
@@ -86,6 +86,15 @@ func LoopTime(proc *CallNodeT) int {
 		}
 	})
 	return time
+}
+
+// Whether 'call' is a let or letrec whose inputs are all jump lambdas.
+func bindsOnlyJumpLambdas(call *CallNodeT) bool {
+	name := call.Primop.Name()
+	return (name == "let" || name == "letrec") &&
+		Every(func(input NodeT) bool {
+			return IsCallNode(input) && input.(*CallNodeT).CallType == JumpLambda
+		}, call.Inputs)
 }
 
 // The number of calls needed to make the closure for 'proc', a proc lambda
