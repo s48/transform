@@ -93,7 +93,9 @@
 // have fewer significant neighbors than it has allowed registers (Briggs)
 // or have all of its significant neighbors already be neighbors of one
 // of the chains being merged that has the same allowed registers
-// (George).
+// (George).  If neither is true then the merge can still be done if
+// removing chains, as the coloring algorithm does, shows that they could
+// all be colored afterwards.
 //
 // If a path can't be added as a whole then the links in it are tried
 // individually, from the lower end up.  The first that can't be put in

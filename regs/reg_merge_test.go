@@ -734,26 +734,31 @@ func TestMergeCancelsSearches(t *testing.T) {
 	}
 }
 
+// A chain that conflicts with 'conflicts'.
+func makeTestChain(conflicts ...*chainT) *chainT {
+	chain := newChain(&linkT{}, testClass)
+	for _, other := range conflicts {
+		chain.conflicts.Add(other)
+		other.conflicts.Add(chain)
+	}
+	return chain
+}
+
 func TestCanMerge(t *testing.T) {
 	setTestRegisters(2)
-	makeChain := func(conflicts ...*chainT) *chainT {
-		chain := newChain(&linkT{}, testClass)
-		for _, other := range conflicts {
-			chain.conflicts.Add(other)
-			other.conflicts.Add(chain)
-		}
-		return chain
-	}
-	a := makeChain()
-	n1 := makeChain(a)
-	n2 := makeChain(a, n1) // n1 and n2 each have two neighbors
-	n3 := makeChain(n1, n2)
-	minor := makeChain()
+	a := makeTestChain()
+	n1 := makeTestChain(a)
+	n2 := makeTestChain(a, n1) // n1 and n2 each have two neighbors
+	n3 := makeTestChain(n1, n2)
+	minor := makeTestChain()
 	alloc := &allocatorT{chainPoints: []util.SetT[*chainT]{
 		util.NewSet(n1),
 		util.NewSet(n3),
 		util.NewSet(minor),
 	}}
+	for _, chain := range []*chainT{a, n1, n2, n3, minor} {
+		alloc.addChain(chain)
+	}
 	tests := []struct {
 		name     string
 		chains   []*chainT
@@ -770,6 +775,59 @@ func TestCanMerge(t *testing.T) {
 		{"merged neighbors", []*chainT{a, n3}, liveRange(2, 3), true},
 		{"conflicting chains", []*chainT{a, n1}, liveRange(2, 3), false},
 		{"nothing added", []*chainT{a}, liveRange(), true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if alloc.canMerge(test.chains, test.live, testClass) != test.expected {
+				t.Errorf("canMerge is not %v", test.expected)
+			}
+		})
+	}
+}
+
+// Merges where the significant neighbors are neither few enough for Briggs
+// nor all neighbors of one chain, as George needs, so it matters whether all
+// of the chains can be removed.  There are two registers, so a chain can be
+// removed when it has at most one neighbor left.
+func TestCanMergeExact(t *testing.T) {
+	setTestRegisters(2)
+	// 'x' and 'y' have neighbors with no others, which can be removed first.
+	x := makeTestChain()
+	y := makeTestChain()
+	xLeaves := []*chainT{makeTestChain(x), makeTestChain(x), makeTestChain(x)}
+	yLeaves := []*chainT{makeTestChain(y), makeTestChain(y)}
+	// 'z1' and 'z2' share a neighbor.
+	z1 := makeTestChain()
+	z2 := makeTestChain()
+	shared := makeTestChain(z1, z2)
+	separate := makeTestChain()
+	alloc := &allocatorT{chainPoints: []util.SetT[*chainT]{
+		util.NewSet(x, y),
+		util.NewSet(z1, z2),
+		util.NewSet(y, z1),
+		util.NewSet(y),
+	}}
+	for _, chain := range slices.Concat(xLeaves, yLeaves,
+		[]*chainT{x, y, z1, z2, shared, separate}) {
+
+		alloc.addChain(chain)
+	}
+	tests := []struct {
+		name     string
+		chains   []*chainT
+		live     *liveRangeT
+		expected bool
+	}{
+		{"path", nil, liveRange(0, 1), true},
+		{"path and chain", []*chainT{separate}, liveRange(0, 1), true},
+		// Nothing in the cycle z1, path, z2, shared can be removed.
+		{"cycle", nil, liveRange(1, 2), false},
+		{"cycle and chain", []*chainT{separate}, liveRange(1, 2), false},
+		{"two chains", []*chainT{xLeaves[0], separate}, liveRange(2, 3), true},
+		// The leaf also adds 'y' to the neighbors, which doesn't change that.
+		{"cycle and leaf", []*chainT{yLeaves[0]}, liveRange(1, 2), false},
+		// 'x' loses two neighbors and gains one.
+		{"shared neighbor", xLeaves[:2], liveRange(3, 4), true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

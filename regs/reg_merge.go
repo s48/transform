@@ -486,12 +486,21 @@ func (alloc *allocatorT) addLinks(
 // be in registers that the calls change.  A chain with fewer neighbors
 // than allowed registers can always be colored.  A neighbor of the result
 // is significant if it will have at least as many neighbors as it has
-// allowed registers.  Either of two tests is sufficient:
+// allowed registers.  Any of three tests is sufficient:
 //   - Briggs: the result has fewer significant neighbors than allowed
 //     registers.
 //   - George: every significant neighbor is already a neighbor of one
 //     particular chain, which has the same allowed registers as the
 //     result.  The result is then no harder to color than that chain was.
+//   - Coloring would succeed (see staysColorable).
+//
+// The third is exact, and is true whenever either of the others is, as the
+// chains can always be colored before the merge.  The other two are there
+// only to save time.  They look at just the neighbors, and accept most
+// merges, while the third looks at every chain.  They aren't enough on their
+// own, as they fail for many merges that are safe.  A value that is live
+// throughout a large loop body can have far more significant neighbors than
+// there are registers without many of them being live at the same time.
 func (alloc *allocatorT) canMerge(
 	chains []*chainT,
 	live *liveRangeT,
@@ -533,12 +542,68 @@ func (alloc *allocatorT) canMerge(
 	if len(significant) < allowed.Size() {
 		return true
 	}
-	return slices.ContainsFunc(chains, func(chain *chainT) bool {
+	isGeorge := slices.ContainsFunc(chains, func(chain *chainT) bool {
 		return chain.allowed == allowed &&
 			!slices.ContainsFunc(significant, func(neighbor *chainT) bool {
 				return !chain.conflicts.Contains(neighbor)
 			})
 	})
+	if isGeorge {
+		return true
+	}
+	merged := &chainT{class: class, allowed: allowed, conflicts: neighbors}
+	return alloc.staysColorable(chains, merged)
+}
+
+// True if colorChains would succeed if 'chains' were replaced by 'merged',
+// which isn't yet in its neighbors' conflicts.  This removes chains in the
+// same way that colorChains does, by repeatedly removing any that have fewer
+// remaining neighbors than allowed registers, to see if this removes all of
+// them.  The order doesn't matter, as removing a chain never keeps another
+// from being removed.
+func (alloc *allocatorT) staysColorable(chains []*chainT, merged *chainT) bool {
+	degrees := map[*chainT]int{merged: len(merged.conflicts)}
+	for chain := range alloc.classInputs(merged.class).chains {
+		if slices.Contains(chains, chain) {
+			continue
+		}
+		degree := len(chain.conflicts)
+		for _, replaced := range chains {
+			if chain.conflicts.Contains(replaced) {
+				degree -= 1
+			}
+		}
+		if merged.conflicts.Contains(chain) {
+			degree += 1
+		}
+		degrees[chain] = degree
+	}
+	todo := &cps.QueueT[*chainT]{}
+	for chain, degree := range degrees {
+		if degree < chain.allowed.Size() {
+			todo.Enqueue(chain)
+		}
+	}
+	removeNeighbor := func(chain *chainT) {
+		degrees[chain] -= 1
+		if degrees[chain] == chain.allowed.Size()-1 {
+			todo.Enqueue(chain)
+		}
+	}
+	removed := 0
+	for !todo.Empty() {
+		chain := todo.Dequeue()
+		removed += 1
+		for neighbor := range chain.conflicts {
+			if !slices.Contains(chains, neighbor) {
+				removeNeighbor(neighbor)
+			}
+		}
+		if merged.conflicts.Contains(chain) {
+			removeNeighbor(merged)
+		}
+	}
+	return removed == len(degrees)
 }
 
 // The registers allowed for the result of merging the chains and a path
