@@ -11,13 +11,15 @@
 // a slice, starting with element x, tests a pointer that starts as
 // data + x against a limit of data + (x + 63).
 
-package cps
+package loop
 
 import (
 	"go/constant"
 	"go/token"
 	"math"
 	"slices"
+
+	. "github.com/s48/transform/cps"
 )
 
 // A loop that is done more times than this is treated as if the number
@@ -63,7 +65,7 @@ func (test *loopTestT) limit() NodeT {
 // It doesn't matter what other conditionals there are.  They might leave
 // the loop early, but until then the tests go the same way each time as
 // they would without them.
-func (loop *LoopBlockT) findTests() []*loopTestT {
+func (loop *loopBlockT) findTests() []*loopTestT {
 	tests := []*loopTestT{}
 	if len(loop.BackEdges) != 1 {
 		return tests
@@ -105,7 +107,7 @@ func (loop *LoopBlockT) findTests() []*loopTestT {
 // loop and that compares it with a value that is bound outside the loop,
 // this is the index of the test's arm that goes on in the loop.  Otherwise
 // it is -1.
-func (loop *LoopBlockT) testArm(tested *ReferenceNodeT) int {
+func (loop *loopBlockT) testArm(tested *ReferenceNodeT) int {
 	test := tested.Parent()
 	if CallComparison(test) == token.ILLEGAL || len(test.Next) != 2 ||
 		!loop.isBoundOutside(test.Inputs[1-tested.Index()]) {
@@ -113,7 +115,7 @@ func (loop *LoopBlockT) testArm(tested *ReferenceNodeT) int {
 		return -1
 	}
 	return slices.IndexFunc(test.Next, func(arm *CallNodeT) bool {
-		return dominates(arm.Block.(*LoopBlockT), loop.BackEdges[0])
+		return Dominates(arm.Block.(*loopBlockT), loop.BackEdges[0])
 	})
 }
 
@@ -186,7 +188,7 @@ func (test *loopTestT) countTrips(start NodeT) int {
 // of the values can then be too large, but an unsigned one could be less
 // than zero.
 func isOrdered(start NodeT, limit NodeT, offset int64, step int64, trips int) bool {
-	_, isInteger := nodeType(limit).(IntegerTypeT)
+	_, isInteger := ValueType(limit).(IntegerTypeT)
 	if !isInteger {
 		return true
 	}
@@ -202,7 +204,7 @@ func isOrdered(start NodeT, limit NodeT, offset int64, step int64, trips int) bo
 	}
 	// The tested values go up or down, so only the first and the last of
 	// them need checking.
-	return isSigned(nodeType(limit)) ||
+	return isSigned(ValueType(limit)) ||
 		(0 <= first+offset && 0 <= first+offset+int64(trips-1)*step)
 }
 
@@ -236,7 +238,7 @@ func distance(from NodeT, to NodeT) (int64, bool) {
 		return 0, false
 	}
 	if toExpression != expression || toK != k ||
-		!sameValue(fromCall.Inputs[0], toCall.Inputs[0]) {
+		!SameValue(fromCall.Inputs[0], toCall.Inputs[0]) {
 
 		return 0, false
 	}
@@ -286,7 +288,7 @@ func splitOffset(node NodeT) (*VariableT, int64, bool) {
 // from an unsigned value is done by adding a literal that is too large for
 // an int64, which this makes negative.
 func literalWord(node NodeT) (int64, bool) {
-	value, isConstant := literalConstant(node)
+	value, isConstant := LiteralConstant(node)
 	if !isConstant || value.Kind() != constant.Int {
 		return 0, false
 	}

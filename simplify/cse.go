@@ -6,11 +6,13 @@
 // This is intended as a step towards full elminiation of partial
 // redundancies.
 
-package cps
+package simplify
 
 import (
 	"fmt"
 	"math/big"
+
+	. "github.com/s48/transform/cps"
 )
 
 var _ = fmt.Sprintf // suppress '"fmt" imported and not used' error

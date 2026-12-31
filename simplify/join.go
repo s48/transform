@@ -33,10 +33,12 @@
 //      if x2 { joinTrue() } else { joinFalse() }
 //   }
 
-package cps
+package simplify
 
 import (
 	"fmt"
+
+	. "github.com/s48/transform/cps"
 )
 
 func init() { fmt.Scanf("") } // appease the import gods
@@ -132,7 +134,7 @@ func joinSubstitute(vart *VariableT, val *CallNodeT) bool {
 
 func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 	joinValueVar := val.Outputs[0]
-	top := val.parent
+	top := val.Parent()
 
 	// walk vart's references categorizing them as true,
 	// false, or unknown depending on the value they are passed
@@ -140,7 +142,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 	falseRefs := []*ReferenceNodeT{}
 	unknownRefs := []*ReferenceNodeT{}
 	for _, ref := range vart.Refs {
-		val := ref.parent.Inputs[1]
+		val := ref.Parent().Inputs[1]
 		if !IsLiteralNode(val) {
 			Push(&unknownRefs, ref)
 		} else if val.(*LiteralNodeT).Value.ExactString() == "true" {
@@ -154,7 +156,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 		return false
 	}
 
-	unbindLambda(val) // removes it and vart from the top call
+	UnbindLambda(val) // removes it and vart from the top call
 
 	block := MakeCalls()
 
@@ -171,7 +173,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 			}
 
 			// Splice out 'call' and move it to the body of 'top'.
-			callParent := call.parent
+			callParent := call.Parent()
 			nextCall := call.Next[0]
 			DetachNext(call)
 			AttachNext(callParent, DetachNext(nextCall))
@@ -200,7 +202,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 	for i, vart := range letVars {
 		makeNewJoinValueVar(letVals[i])
 		for _, ref := range vart.Refs {
-			call := ref.parent
+			call := ref.Parent()
 			Push(&call.Inputs, nil)
 			AttachInput(call, len(call.Inputs)-1, MakeReferenceNode(joinValueVar))
 			MarkChanged(call)
@@ -232,7 +234,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 	AttachNext(block.Last, DetachNext(top.Next[0]))
 	AttachNext(top, block.First)
 	for _, jumpLambda := range jumpLambdas {
-		addToEnclosingProc(jumpLambda.(*CallNodeT))
+		AddToEnclosingProc(jumpLambda.(*CallNodeT))
 	}
 
 	temp := joinValueVar.Refs

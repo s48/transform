@@ -3,15 +3,15 @@
 
 // Code simplification.
 
-package cps
+package simplify
 
 import (
 	"fmt"
 	"go/constant"
 	"go/token"
-	"go/types"
 	"slices"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -220,7 +220,7 @@ func substituteLambdaForVar(vart *VariableT, node *CallNodeT) bool {
 func SimplifyJump(call *CallNodeT) {
 	if IsCallNode(call.Inputs[0]) {
 		target := call.Inputs[0].(*CallNodeT)
-		jumpBecomesExit(target)
+		JumpBecomesExit(target)
 		target.CallType = CallExit
 		target.Primop = LookupPrimop("let")
 		target.Inputs = append(target.Inputs, make([]NodeT, len(call.Inputs)-1)...)
@@ -361,7 +361,7 @@ func splitLetrec(call *CallNodeT) {
 		lambdas := make([]NodeT, len(component))
 		for i, vart := range component {
 			lambdas[i] = call.Inputs[slices.Index(call.Outputs, vart)]
-			unbindLambda(lambdas[i].(*CallNodeT))
+			UnbindLambda(lambdas[i].(*CallNodeT))
 		}
 		if len(refs) == 0 {
 			EraseAll(lambdas)
@@ -374,7 +374,7 @@ func splitLetrec(call *CallNodeT) {
 		if recursive(component) {
 			primop = "letrec"
 		}
-		place := bindingPlace(leastCommonAncestor(refs))
+		place := bindingPlace(LeastCommonAncestor(refs))
 		binding := MakeCall(LookupPrimop(primop), component)
 		binding.Inputs = make([]NodeT, len(lambdas))
 		InsertCallParent(place, binding)
@@ -454,7 +454,7 @@ func RemoveUnusedInputs(top *CallNodeT) {
 				}
 			}
 		}
-		if top.Next[0].simplified {
+		if top.Next[0].IsSimplified() {
 			// Nothing changes, so we're done.
 			break
 		}
@@ -480,7 +480,7 @@ func removeUnusedJumpInputs(lambda *CallNodeT) bool {
 	}
 	RemoveUnusedOutputs(lambda)
 	for _, ref := range LambdaBinding(lambda).Refs {
-		call := ref.parent
+		call := ref.Parent()
 		for _, i := range unused {
 			// removeSelfUpdates may already have removed it.
 			if !IsNil(call.Inputs[i+1]) {
@@ -517,18 +517,18 @@ func substituteSameArgument(lambda *CallNodeT, i int) {
 	var arg NodeT
 	var value *VariableT
 	for _, ref := range LambdaBinding(lambda).Refs {
-		vart := ref.parent.InputVariable(i + 1)
+		vart := ref.Parent().InputVariable(i + 1)
 		if vart != nil && vart == lambda.Outputs[i] {
 			continue
 		}
 		if vart == nil || (value != nil && vart != value) {
 			return
 		}
-		arg = ref.parent.Inputs[i+1]
+		arg = ref.Parent().Inputs[i+1]
 		value = vart
 	}
 	if value == nil || value.Binder == nil ||
-		value.Binder == lambda.parent || !isAncestor(lambda.parent, value.Binder) {
+		value.Binder == lambda.Parent() || !IsAncestor(lambda.Parent(), value.Binder) {
 
 		return
 	}
@@ -550,7 +550,7 @@ func removeSelfUpdates(lambda *CallNodeT, i int) {
 	pending := []*VariableT{lambda.Outputs[i]}
 	for j := 0; j < len(pending); j++ {
 		for _, ref := range pending[j].Refs {
-			call := ref.parent
+			call := ref.Parent()
 			if call.Primop.Name() == "jump" &&
 				call.InputVariable(0) == binding &&
 				ref.Index() == i+1 {
@@ -608,7 +608,7 @@ func SimplifyMakeCell(call *CallNodeT) {
 	var cellSetCall *CallNodeT
 	refCalls := []*CallNodeT{}
 	for _, ref := range cellVar.Refs {
-		call := ref.parent
+		call := ref.Parent()
 		switch call.Primop.Name() {
 		case "cellSet":
 			if ref.Index() != 0 {
@@ -634,10 +634,10 @@ func SimplifyMakeCell(call *CallNodeT) {
 		PpCps(TopLambda)
 		panic("cell is never set")
 	}
-	cellSetCall.parent.SetFlag(1)
-	inScope := Every(func(ref *ReferenceNodeT) bool { return hasMarkedAncestor(ref) },
+	cellSetCall.Parent().SetFlag(1)
+	inScope := Every(func(ref *ReferenceNodeT) bool { return HasMarkedAncestor(ref) },
 		cellVar.Refs)
-	cellSetCall.parent.SetFlag(0)
+	cellSetCall.Parent().SetFlag(0)
 	if inScope {
 		valueVar := replaceCellSet(cellSetCall)
 		for _, call := range refCalls {
@@ -692,7 +692,7 @@ func SimplifyBooleanOp(call *CallNodeT, condPrimop string, negate bool) {
 	if len(valueVar.Refs) != 1 {
 		return
 	}
-	ifCall := valueVar.Refs[0].parent
+	ifCall := valueVar.Refs[0].Parent()
 	if ifCall.Primop.Name() != "if" {
 		return
 	}
@@ -758,7 +758,7 @@ func SimplifyCond(call *CallNodeT, tok token.Token) {
 // multiples of zero to a variable, so they are compared afterwards.
 func simplifyArms(call *CallNodeT) {
 	DefaultSimplify(call)
-	if identicalCalls(call.Next[0], call.Next[1], map[*VariableT]*VariableT{}) {
+	if IdenticalCalls(call.Next[0], call.Next[1], map[*VariableT]*VariableT{}) {
 		ReplaceNext(call, DetachNext(call.Next[0]))
 	}
 }
@@ -778,7 +778,7 @@ func simplifyArms(call *CallNodeT) {
 func TurnCallIntoLet(call *CallNodeT, proc *CallNodeT) {
 	// Proc's returns become jumps now that the continuation is known.
 	for _, ref := range proc.Outputs[0].Refs {
-		ref.parent.Primop = LookupPrimop("jump")
+		ref.Parent().Primop = LookupPrimop("jump")
 	}
 	proc.CallType = JumpLambda
 	proc.Primop = LookupPrimop("jumpLambda")
@@ -796,7 +796,7 @@ func TurnCallIntoLet(call *CallNodeT, proc *CallNodeT) {
 		ReplaceInput(call.Inputs[0], proc)
 	}
 	call.Primop = LookupPrimop("let")
-	procBecomesJump(proc)
+	ProcBecomesJump(proc)
 	MarkChanged(proc)
 }
 
@@ -809,46 +809,6 @@ func setOutputs(call *CallNodeT, outputs []*VariableT) {
 
 //----------------------------------------------------------------
 // Constant folding
-
-// A fixed-size integer type.  Any integer type that a back end
-// converts types to must be one, so that constant folding can wrap
-// results to the type's range.
-type IntegerTypeT interface {
-	types.Type
-	IntegerSize() (numBytes int, signed bool)
-}
-
-// Wraps an integer literal's value to its type's range, as the
-// arithmetic does at run time.  Literals whose type is not an
-// IntegerTypeT are left as they are.
-func WrapIntLiteral(lit *LiteralNodeT) {
-	_, okay := lit.Type.(IntegerTypeT)
-	if okay {
-		lit.Value = wrapInt(lit.Constant(), lit.Type)
-	}
-}
-
-// 'value' wrapped to the range of 'typ', if 'value' is an integer and
-// 'typ' is an IntegerTypeT.
-func wrapInt(value constant.Value, typ types.Type) constant.Value {
-	integerType, okay := typ.(IntegerTypeT)
-	if !okay || value.Kind() != constant.Int {
-		return value
-	}
-	numBytes, signed := integerType.IntegerSize()
-	one := constant.MakeInt64(1)
-	modulus := constant.Shift(one, token.SHL, uint(numBytes*8))
-	mask := constant.BinaryOp(modulus, token.SUB, one)
-	// AND treats negative values as two's complement.
-	value = constant.BinaryOp(value, token.AND, mask)
-	if signed {
-		half := constant.Shift(one, token.SHL, uint(numBytes*8-1))
-		if constant.Compare(half, token.LEQ, value) {
-			value = constant.BinaryOp(value, token.SUB, modulus)
-		}
-	}
-	return value
-}
 
 // Literals are folded, and put second in the inputs of commutative
 // operators, by the pattern rules, which are tried first (see
@@ -872,8 +832,8 @@ func CheckDivisor(call *CallNodeT) {
 
 // "file:line:column: " for 'call', or "" if it has no position.
 func sourcePrefix(call *CallNodeT) string {
-	if call.source != 0 && TheFileSet != nil {
-		position := TheFileSet.Position(call.source)
+	if call.Source() != 0 && TheFileSet != nil {
+		position := TheFileSet.Position(call.Source())
 		if position.IsValid() {
 			return position.String() + ": "
 		}

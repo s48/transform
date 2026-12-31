@@ -29,13 +29,14 @@
 // replaced by tests of one of the new parameters (see
 // test_replacement.go), so that 'i' is no longer needed.
 
-package cps
+package loop
 
 import (
 	"go/constant"
 	"go/types"
 	"slices"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -65,8 +66,8 @@ func ReduceInductionVariables(top *CallNodeT) bool {
 
 // The headers of the loops in 'proc', a proc lambda, that have no loops in
 // them, as FindLoopBlocks finds them.
-func innermostLoops(proc *CallNodeT) []*LoopBlockT {
-	loops := []*LoopBlockT{}
+func innermostLoops(proc *CallNodeT) []*loopBlockT {
+	loops := []*loopBlockT{}
 	for _, loop := range findLoops(proc) {
 		if len(loop.LoopChildren) == 0 {
 			loops = append(loops, loop)
@@ -77,14 +78,14 @@ func innermostLoops(proc *CallNodeT) []*LoopBlockT {
 
 // The headers of the loops in 'proc', a proc lambda, as FindLoopBlocks
 // finds them.
-func findLoops(proc *CallNodeT) []*LoopBlockT {
-	_, headers := FindLoopBlocks(proc, MakeLoopBlock)
+func findLoops(proc *CallNodeT) []*loopBlockT {
+	_, headers := FindLoopBlocks(proc, makeLoopBlock)
 	return headers
 }
 
 // What is known about an induction variable while its loop is reduced.
 type inductionT struct {
-	loop       *LoopBlockT // the loop's header
+	loop       *loopBlockT // the loop's header
 	variable   *VariableT
 	steps      []int64                 // the step on each of loop.BackEdges
 	increments util.SetT[*CallNodeT]   // the calls that add the steps
@@ -167,7 +168,7 @@ func (x coefficientT) plus(y coefficientT) (coefficientT, bool) {
 // The loop lambda's i'th parameter as an induction variable, or nil if
 // it isn't one: each jump back passes it plus or minus a literal, or
 // passes it unchanged, and at least one doesn't pass it unchanged.
-func (loop *LoopBlockT) findInduction(i int) *inductionT {
+func (loop *loopBlockT) findInduction(i int) *inductionT {
 	vart := loop.Start.Outputs[i]
 	induction := &inductionT{
 		loop:       loop,
@@ -328,13 +329,13 @@ func (induction *inductionT) isLoopInvariant(node NodeT) bool {
 // binds the loop lambda, which is the loop lambda's parent.  Such a
 // variable doesn't change in the loop and is in scope just before that
 // call.
-func (loop *LoopBlockT) isBoundOutside(node NodeT) bool {
+func (loop *loopBlockT) isBoundOutside(node NodeT) bool {
 	switch node := node.(type) {
 	case *LiteralNodeT:
 		return true
 	case *ReferenceNodeT:
 		binder := node.Variable.Binder
-		return binder == nil || !isAncestor(binder, loop.Start.Parent())
+		return binder == nil || !IsAncestor(binder, loop.Start.Parent())
 	}
 	return false
 }
@@ -362,7 +363,7 @@ func (induction *inductionT) linearVariable(vart *VariableT) *linearT {
 		return &linearT{coefficient: coefficientT{constant: 1}}
 	}
 	binder := vart.Binder
-	if binder == nil || !isAncestor(binder, induction.loop.Start) {
+	if binder == nil || !IsAncestor(binder, induction.loop.Start) {
 		return &linearT{}
 	}
 	linear, isKnown := induction.linears[vart]
@@ -503,7 +504,7 @@ func combine(op ExpressionT, x *linearT, y *linearT) *linearT {
 //
 // A jump back with s = 0 passes p unchanged.
 func (induction *inductionT) reduce(
-	loop *LoopBlockT,
+	loop *loopBlockT,
 	target *CallNodeT,
 	coefficient coefficientT,
 	aIndex int,
@@ -531,7 +532,7 @@ func (induction *inductionT) reduce(
 		// The step of 'b' is its coefficient times the induction
 		// variable's step.
 		coefficient = induction.linearNode(target.Inputs[bIndex]).coefficient
-		bType = nodeType(target.Inputs[bIndex])
+		bType = ValueType(target.Inputs[bIndex])
 	} else {
 		// param + coefficient*step, or param - -coefficient*step.
 		stepper = induction.stepper
@@ -550,9 +551,9 @@ func (induction *inductionT) reduce(
 		inputs := make([]NodeT, 2)
 		inputs[aIndex] = MakeReferenceNode(param)
 		inputs[bIndex] = loop.makeStep(coefficient.times(step), bType)
-		output := copyVariable(value)
+		output := MakeVariableLike(value)
 		stepped := MakeCall(stepper, []*VariableT{output}, inputs...)
-		stepped.source = target.source
+		stepped.SetSource(target.Source())
 		InsertCallParent(back.End, stepped)
 		addJumpInput(back.End, MakeReferenceNode(output))
 	}
@@ -566,7 +567,7 @@ func (induction *inductionT) reduce(
 // value is computed once, just before the call that binds the loop lambda,
 // by a copy of amount.multiply with the input that isn't the factor
 // replaced by a literal.
-func (loop *LoopBlockT) makeStep(amount coefficientT, typ types.Type) NodeT {
+func (loop *loopBlockT) makeStep(amount coefficientT, typ types.Type) NodeT {
 	literal := MakeLiteral(constant.MakeInt64(amount.constant), typ)
 	WrapIntLiteral(literal)
 	if amount.factor == nil {
@@ -577,9 +578,9 @@ func (loop *LoopBlockT) makeStep(amount coefficientT, typ types.Type) NodeT {
 	if multiply.InputVariable(0) == amount.factor {
 		inputs[0], inputs[1] = inputs[1], inputs[0]
 	}
-	output := copyVariable(multiply.Outputs[0])
+	output := MakeVariableLike(multiply.Outputs[0])
 	copied := MakeCall(multiply.Primop, []*VariableT{output}, inputs...)
-	copied.source = multiply.source
+	copied.SetSource(multiply.Source())
 	InsertCallParent(loop.Start.Parent(), copied)
 	return MakeReferenceNode(output)
 }
@@ -633,10 +634,10 @@ func (induction *inductionT) copyChain(
 				inputs[i] = CopyNodeTree(input)
 			}
 		}
-		output = copyVariable(call.Outputs[0])
+		output = MakeVariableLike(call.Outputs[0])
 		copies[call.Outputs[0]] = output
 		copied := MakeCall(call.Primop, []*VariableT{output}, inputs...)
-		copied.source = call.source
+		copied.SetSource(call.Source())
 		InsertCallParent(before, copied)
 	}
 	return output

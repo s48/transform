@@ -1,7 +1,7 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package simplify
 
 // Simplification using rewrite rules.
 //
@@ -59,6 +59,7 @@ import (
 	"fmt"
 	"go/constant"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 

@@ -21,11 +21,13 @@
 // Primops with nothing to do in a context use the default, which walks
 // the call's lambda inputs and next calls in the same context.
 
-package cps
+package simplify
 
 import (
 	"go/constant"
 	"go/token"
+
+	. "github.com/s48/transform/cps"
 )
 
 // Primops that make use of, or add to, the context implement this.
@@ -203,16 +205,16 @@ func (context *ContextT) lookup(tok token.Token, x NodeT, y NodeT) (holds bool, 
 // that it equals a literal.
 func (context *ContextT) literalValue(node NodeT) (constant.Value, bool) {
 	if !IsReferenceNode(node) {
-		return literalConstant(node)
+		return LiteralConstant(node)
 	}
 	vart := node.(*ReferenceNodeT).Variable
 	for _, fact := range context.facts[vart] {
 		if fact.tok == token.EQL && fact.holds {
 			other := fact.y
-			if sameValue(fact.y, node) {
+			if SameValue(fact.y, node) {
 				other = fact.x
 			}
-			value, isLiteral := literalConstant(other)
+			value, isLiteral := LiteralConstant(other)
 			if isLiteral {
 				return value, true
 			}
@@ -221,10 +223,10 @@ func (context *ContextT) literalValue(node NodeT) (constant.Value, bool) {
 	return nil, false
 }
 
-// sameValue, with nil matching nil for the missing y of an 'if'.
+// SameValue, with nil matching nil for the missing y of an 'if'.
 func sameInput(x NodeT, y NodeT) bool {
 	if x == nil || y == nil {
 		return x == y
 	}
-	return sameValue(x, y)
+	return SameValue(x, y)
 }

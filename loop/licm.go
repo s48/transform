@@ -37,9 +37,10 @@
 // after the loop's exits that are still in the loop lambda are done once
 // anyway, and calls in procedures in the loop are not in its blocks.
 
-package cps
+package loop
 
 import (
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -86,10 +87,10 @@ func HoistLoopInvariants(top *CallNodeT) bool {
 // its start to its end, so a call is reached after any calls in the loop
 // that bind its inputs, which are its ancestors.  If those have been
 // moved, its inputs are now bound outside and it can move too.
-func (loop *LoopBlockT) hoistInvariants() {
+func (loop *loopBlockT) hoistInvariants() {
 	binder := loop.Start.Parent()
 	readsMove := !loop.writesState()
-	var everyIteration util.SetT[*LoopBlockT]
+	var everyIteration util.SetT[*loopBlockT]
 	if readsMove {
 		everyIteration = loop.everyIterationBlocks()
 	}
@@ -119,7 +120,7 @@ func (loop *LoopBlockT) hoistInvariants() {
 // before the loop wherever it is in the loop: it is not a lambda, it has
 // one next call, it has no side effects, and its inputs are literals or
 // variables bound outside the call that binds the loop lambda.
-func (loop *LoopBlockT) isInvariant(call *CallNodeT) bool {
+func (loop *loopBlockT) isInvariant(call *CallNodeT) bool {
 	return call.SideEffects() == 0 && loop.hasInvariantInputs(call)
 }
 
@@ -128,14 +129,14 @@ func (loop *LoopBlockT) isInvariant(call *CallNodeT) bool {
 // writes: it is not a lambda, it has one next call, its only side effect
 // is reading state, and its inputs are literals or variables bound
 // outside the call that binds the loop lambda.
-func (loop *LoopBlockT) isInvariantRead(call *CallNodeT) bool {
+func (loop *loopBlockT) isInvariantRead(call *CallNodeT) bool {
 	return call.SideEffects() == ReadsState && loop.hasInvariantInputs(call)
 }
 
 // Whether 'call' is not a lambda, has one next call, and has only inputs
 // that are literals or variables bound outside the call that binds the
 // loop lambda.
-func (loop *LoopBlockT) hasInvariantInputs(call *CallNodeT) bool {
+func (loop *loopBlockT) hasInvariantInputs(call *CallNodeT) bool {
 	if call.IsLambda() || len(call.Next) != 1 {
 		return false
 	}
@@ -148,7 +149,7 @@ func (loop *LoopBlockT) hasInvariantInputs(call *CallNodeT) bool {
 }
 
 // Whether any call in the loop's blocks may change state.
-func (loop *LoopBlockT) writesState() bool {
+func (loop *loopBlockT) writesState() bool {
 	for _, block := range loop.LoopBlocks {
 		for call := block.Start; ; call = call.Next[0] {
 			if call.SideEffects()&WritesState != 0 {
@@ -169,8 +170,8 @@ func (loop *LoopBlockT) writesState() bool {
 // The blocks are those that dominate each block in which an iteration
 // can end.  The header is one of them, and if the header can leave the
 // loop, it is the only one.
-func (loop *LoopBlockT) everyIterationBlocks() util.SetT[*LoopBlockT] {
-	ends := append([]*LoopBlockT{}, loop.BackEdges...)
+func (loop *loopBlockT) everyIterationBlocks() util.SetT[*loopBlockT] {
+	ends := append([]*loopBlockT{}, loop.BackEdges...)
 	for _, block := range loop.LoopBlocks {
 		leaves := len(block.Next) == 0
 		for _, next := range block.Next {
@@ -182,11 +183,11 @@ func (loop *LoopBlockT) everyIterationBlocks() util.SetT[*LoopBlockT] {
 			ends = append(ends, block)
 		}
 	}
-	blocks := util.NewSet[*LoopBlockT]()
+	blocks := util.NewSet[*loopBlockT]()
 	for _, block := range loop.LoopBlocks {
 		isEvery := true
 		for _, end := range ends {
-			if !dominates(block, end) {
+			if !Dominates(block, end) {
 				isEvery = false
 				break
 			}
@@ -198,21 +199,6 @@ func (loop *LoopBlockT) everyIterationBlocks() util.SetT[*LoopBlockT] {
 	return blocks
 }
 
-// Whether every path from the procedure's entry to 'block' goes through
-// 'dominator'.  A block dominates itself.  The entry is the only block
-// that is its own dominator.
-func dominates(dominator *LoopBlockT, block *LoopBlockT) bool {
-	for {
-		if block == dominator {
-			return true
-		}
-		if block.dominator == block || block.dominator == nil {
-			return false
-		}
-		block = block.dominator
-	}
-}
-
 // Whether the call that binds the loop lambda is just before the loop's
 // only entry, a jump to the loop lambda, so that a call moved to just
 // before it is done only when the loop is entered.  If the loop has one
@@ -222,7 +208,7 @@ func dominates(dominator *LoopBlockT, block *LoopBlockT) bool {
 // too.  This is done only if the binding call binds nothing but the loop
 // lambda, as its body might use another lambda that it binds somewhere
 // other than in the entry.
-func (loop *LoopBlockT) bindAtEntry() bool {
+func (loop *loopBlockT) bindAtEntry() bool {
 	binder := loop.Start.Parent()
 	if len(loop.Entries) != 1 {
 		return false

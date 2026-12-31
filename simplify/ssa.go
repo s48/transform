@@ -3,12 +3,13 @@
 
 // Remove cells by converting to SSA form.
 
-package cps
+package simplify
 
 import (
 	"fmt"
 	"slices"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -66,7 +67,7 @@ func SimplifyCells(top *CallNodeT) {
 		}
 	}
 	propagateLive(blocks) // transitive closure of the .live sets
-	findDominators(blocks[0],
+	FindDominators(blocks[0],
 		func(b *cellBlockT) []*cellBlockT { return b.next },
 		func(b *cellBlockT, d *cellBlockT) {
 			b.dominator = d
@@ -198,7 +199,7 @@ func bindDominatees(block *cellBlockT) {
 	if len(vars) == 0 {
 		return
 	}
-	call := block.end.parent
+	call := block.end.Parent()
 	switch call.Primop.Name() {
 	case "let":
 		call.Primop = LookupPrimop("letrec")
@@ -213,7 +214,7 @@ func bindDominatees(block *cellBlockT) {
 			continue // already bound in the right place
 		}
 		val := vals[i]
-		unbindLambda(val)
+		UnbindLambda(val)
 		Push(&call.Inputs, nil)
 		AttachInput(call, len(call.Outputs), val)
 		Push(&call.Outputs, vart)
@@ -304,72 +305,7 @@ func simplifyBlockCells(
 }
 
 //----------------------------------------------------------------
-// Cooper, Keith D.; Harvey, Timothy J; Kennedy, Ken (2001).
-// "A Simple, Fast Dominance Algorithm"
-
-func findDominators[T comparable](rootNode T, succ func(T) []T, setResult func(T, T)) {
-	nodes := []T{}
-	indexes := map[T]int{}
-	var findNodes func(node T)
-	findNodes = func(node T) {
-		Push(&nodes, node)
-		indexes[node] = 1 // just a placeholder
-		for _, child := range succ(node) {
-			if indexes[child] == 0 {
-				findNodes(child)
-			}
-		}
-	}
-	findNodes(rootNode)
-	slices.Reverse(nodes) // preorder -> postorder
-	for i, node := range nodes {
-		indexes[node] = i
-	}
-	predecessors := map[int][]int{}
-	// Walk the nodes in preorder so that the predecessors are
-	// in the right order for the algorithm (a node's first predecessor
-	// must be before it the preorder).
-	for i := len(nodes) - 1; 0 <= i; i-- {
-		node := nodes[i]
-		for _, successor := range succ(node) {
-			index := indexes[successor]
-			predecessors[index] = append(predecessors[index], i)
-		}
-	}
-	// Nodes are indexed postorder, so the start node has the highest index.
-	root := len(nodes) - 1
-	doms := make([]int, len(nodes))
-	for i := range doms {
-		doms[i] = -1
-	}
-	doms[root] = root
-	changed := true
-	for changed {
-		changed = false
-		for i := root - 1; 0 <= i; i-- {
-			newIdom := predecessors[i][0]
-			for _, other := range predecessors[i][1:] {
-				if doms[other] != -1 {
-					for other != newIdom {
-						for other < newIdom {
-							other = doms[other]
-						}
-						for newIdom < other {
-							newIdom = doms[newIdom]
-						}
-					}
-				}
-			}
-			if doms[i] != newIdom {
-				doms[i] = newIdom
-				changed = true
-			}
-		}
-	}
-	for i, node := range nodes {
-		setResult(node, nodes[doms[i]])
-	}
-}
+// Dominance frontiers, from the same paper as FindDominators.
 
 func findDominanceFrontiers[T comparable](blocks []T,
 	preds func(T) []T,
@@ -403,8 +339,8 @@ func makeCellBlock() *cellBlockT {
 func (block *cellBlockT) Initialize(start *CallNodeT, end *CallNodeT) {
 	block.start = start
 	block.end = end
-	if start.parent != nil {
-		Push(&start.parent.Block.(*cellBlockT).children, block)
+	if start.Parent() != nil {
+		Push(&start.Parent().Block.(*cellBlockT).children, block)
 	}
 }
 

@@ -104,7 +104,7 @@ func bindsOnlyJumpLambdas(call *CallNodeT) bool {
 // is stored as well.  If it is only called, and has no such variables, then
 // it doesn't need a closure.
 func closureCost(proc *CallNodeT) int {
-	stores := len(freeVariables(proc))
+	stores := len(FreeVariables(proc))
 	binding := LambdaBinding(proc)
 	isOnlyCalled := binding != nil && Every(
 		func(ref *ReferenceNodeT) bool {

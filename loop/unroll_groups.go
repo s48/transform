@@ -44,12 +44,14 @@
 // computed here and compared with 'limit', and E isn't needed.  'limit' is
 // then large enough that M can't wrap, so that isn't tested either.
 
-package cps
+package loop
 
 import (
 	"go/constant"
 	"go/token"
 	"slices"
+
+	. "github.com/s48/transform/cps"
 )
 
 // The smallest factor that is worth using.  Each copy saves the test, and
@@ -63,7 +65,7 @@ const minGroupFactor = 4
 // returns the lambda for the new loop.  Returns nil, changing nothing, if
 // none of the tests can be used or the factor would be too small.  'trips' is
 // the number of times that the loop is done, or zero if this isn't known.
-func (loop *LoopBlockT) unrollInGroups(
+func (loop *loopBlockT) unrollInGroups(
 	tests []*loopTestT,
 	trips int,
 	factor int,
@@ -80,7 +82,7 @@ func (loop *LoopBlockT) unrollInGroups(
 	lambda := loop.Start
 	loopVar := LambdaBinding(lambda)
 	entries := Filter(
-		func(ref *ReferenceNodeT) bool { return !isAncestor(ref, lambda) },
+		func(ref *ReferenceNodeT) bool { return !IsAncestor(ref, lambda) },
 		loopVar.Refs)
 	loop.moveExits(exits)
 
@@ -136,7 +138,7 @@ func (loop *LoopBlockT) unrollInGroups(
 // back must follow it with no other conditionals between them, as they are
 // both copied.  The step must be added by one call, which is copied to
 // compute the new limits.
-func (loop *LoopBlockT) canGroup(test *loopTestT) bool {
+func (loop *loopBlockT) canGroup(test *loopTestT) bool {
 	jump := loop.BackEdges[0].End
 	param := loop.Start.Outputs[test.paramIndex]
 	// It goes on while the tested value is less than the limit, or is no
@@ -162,17 +164,17 @@ func armAbove(call *CallNodeT) *CallNodeT {
 // before the call that binds the loop's lambda, by a copy of the call that
 // adds the step.  That adds or subtracts a literal c, possibly multiplied by
 // an element size, so the copy has -'count'*c in its place.
-func (loop *LoopBlockT) limitBefore(test *loopTestT, count int) NodeT {
+func (loop *loopBlockT) limitBefore(test *loopTestT, count int) NodeT {
 	if count == 0 {
 		return CopyNodeTree(test.limit())
 	}
 	increment := loop.BackEdges[0].End.InputVariable(test.paramIndex + 1).Binder
 	c, _ := literalWord(increment.Inputs[1])
-	literal := MakeLiteral(constant.MakeInt64(-int64(count)*c), nodeType(increment.Inputs[1]))
+	literal := MakeLiteral(constant.MakeInt64(-int64(count)*c), ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
-	output := copyVariable(increment.Outputs[0])
+	output := MakeVariableLike(increment.Outputs[0])
 	limit := MakeCall(increment.Primop, []*VariableT{output}, CopyNodeTree(test.limit()), literal)
-	limit.source = increment.source
+	limit.SetSource(increment.Source())
 	InsertCallParent(loop.Start.Parent(), limit)
 	return MakeReferenceNode(output)
 }
@@ -208,8 +210,8 @@ func addGroupTest(
 // nil if the limit could be past that value and still wrap when
 // 'groupSteps' steps are subtracted from it.
 func (test *loopTestT) literalFirst(start NodeT, count int, groupSteps int) NodeT {
-	typ := nodeType(start)
-	value, isLiteral := literalConstant(start)
+	typ := ValueType(start)
+	value, isLiteral := LiteralConstant(start)
 	_, isInteger := typ.(IntegerTypeT)
 	if !isLiteral || !isInteger {
 		return nil
@@ -224,7 +226,7 @@ func (test *loopTestT) literalFirst(start NodeT, count int, groupSteps int) Node
 	lowest := constant.BinaryOp(first, token.ADD,
 		constant.MakeInt64(past-int64(groupSteps)*test.step))
 	for _, x := range []constant.Value{first, lowest} {
-		if !constant.Compare(x, token.EQL, wrapInt(x, typ)) {
+		if !constant.Compare(x, token.EQL, WrapInt(x, typ)) {
 			return nil
 		}
 	}
@@ -247,7 +249,7 @@ func enterGroups(
 	toGroup := CopyNodeTree(jump).(*CallNodeT)
 	ReplaceInput(toGroup.Inputs[0], MakeReferenceNode(groupVar))
 	enter := test.makeTest(first, firstLimit, toGroup, CopyNodeTree(jump).(*CallNodeT))
-	_, isInteger := nodeType(test.limit()).(IntegerTypeT)
+	_, isInteger := ValueType(test.limit()).(IntegerTypeT)
 	if isInteger && groupLimit != nil {
 		enter = test.makeTest(groupLimit, test.limit(), enter, CopyNodeTree(jump).(*CallNodeT))
 	}
@@ -267,7 +269,7 @@ func (test *loopTestT) makeTest(
 	inputs[test.testedIndex] = CopyNodeTree(tested)
 	inputs[1-test.testedIndex] = CopyNodeTree(limit)
 	call := MakeCall(test.call.Primop, nil, inputs...)
-	call.source = test.call.source
+	call.SetSource(test.call.Source())
 	call.Next = make([]*CallNodeT, 2)
 	AttachNext(call, goOn, test.armIndex)
 	AttachNext(call, leave, 1-test.armIndex)

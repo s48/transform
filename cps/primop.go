@@ -33,7 +33,7 @@ type PrimopT interface {
 //     does.
 // Primops that do not have any specific optimizations need not
 // implement this; DefaultSimplify is used for them.  How the
-// simplifier works is described at the top of simplify.go.
+// simplifier works is described at the top of simplify/simplify.go.
 
 type SimplifierT interface {
 	Simplify(call *CallNodeT)
@@ -97,7 +97,7 @@ type CompilatorT interface {
 
 // Primops whose calls compute a value by integer arithmetic on their
 // inputs implement this, for passes such as the strength reduction of
-// induction variables (see induction.go).  Expression returns how call
+// induction variables (see loop/induction.go).  Expression returns how call
 // computes its one output from its two inputs, x and y, or NoExpression
 // if it doesn't compute it by such arithmetic, as when the call can trap
 // or its result wraps at fewer than 64 bits.  The int64 is the constant
@@ -131,7 +131,7 @@ func CallExpression(call *CallNodeT) (ExpressionT, int64) {
 
 // Primops whose calls are conditionals that compare two integers or
 // pointers implement this, for passes such as linear-function test
-// replacement (see test_replacement.go).  Comparison returns token.LSS if
+// replacement (see loop/test_replacement.go).  Comparison returns token.LSS if
 // call tests whether input 0 is less than input 1, token.EQL if it tests
 // whether they are equal, or token.ILLEGAL if it does neither, as for a
 // comparison of strings.  The primop must choose how to compare from the

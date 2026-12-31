@@ -23,6 +23,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	. "github.com/s48/transform/cps"
+	"github.com/s48/transform/simplify"
 	. "github.com/s48/transform/util"
 )
 
@@ -597,27 +598,27 @@ func (frontEnd *FrontEndT) convertFunc(funcDecl *ast.FuncDecl, env *envT) *CallN
 func SimplifyTopLevel(lambda *CallNodeT) {
 	CheckNode(lambda)
 	TopLambda = lambda
-	SimplifyNext(lambda)
+	simplify.SimplifyNext(lambda)
 	CheckNode(lambda)
 
 	// Put cell variables in SSA form.
-	SimplifyCells(lambda)
+	simplify.SimplifyCells(lambda)
 	CheckNode(lambda)
 
 	// Clean up - this may not be necessary here.
-	SimplifyNext(lambda)
+	simplify.SimplifyNext(lambda)
 	CheckNode(lambda)
 
 	// Simplifications that depend on what is known from the code above.
-	SimplifyWithContext(lambda)
+	simplify.SimplifyWithContext(lambda)
 	CheckNode(lambda)
 
 	// Removing any unused inputs to jump lambdas.
-	RemoveUnusedInputs(lambda)
+	simplify.RemoveUnusedInputs(lambda)
 	CheckNode(lambda)
 
 	// Removing copies of newly made aggregates.
-	RemoveFreshCopies(lambda)
+	simplify.RemoveFreshCopies(lambda)
 	CheckNode(lambda)
 
 	/*

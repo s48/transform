@@ -1,7 +1,7 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package simplify
 
 // Matching and applying the rewrite rules in pattern.go.
 //
@@ -42,6 +42,7 @@ import (
 	"go/types"
 	"maps"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -241,18 +242,18 @@ func matchPatternValue(pattern *patternT, input NodeT, match *patternMatchT) boo
 			return false
 		}
 	}
-	if !match.matchType(pattern.typeName, nodeType(input)) {
+	if !match.matchType(pattern.typeName, ValueType(input)) {
 		return false
 	}
 	if pattern.kind == valuePattern {
-		value, isConstant := literalConstant(input)
+		value, isConstant := LiteralConstant(input)
 		return isConstant &&
 			value.Kind() == constant.Int &&
 			constant.Compare(value, token.EQL, pattern.value)
 	}
 	previous, found := match.inputs[pattern.name]
 	if found {
-		return sameValue(previous, input)
+		return SameValue(previous, input)
 	}
 	match.inputs[pattern.name] = input
 	return true
@@ -283,15 +284,6 @@ func (match *patternMatchT) resolveType(name string) types.Type {
 	return patternTypes[name]
 }
 
-// The value of 'node', if it is a literal with a constant.Value value.
-func literalConstant(node NodeT) (constant.Value, bool) {
-	if !IsLiteralNode(node) {
-		return nil, false
-	}
-	value, isConstant := node.(*LiteralNodeT).Value.(constant.Value)
-	return value, isConstant
-}
-
 // This returns the call that produces 'input' if that call has a
 // single output and is either 'root' or of a call that comes after
 // 'root'.
@@ -306,7 +298,7 @@ func getInputBinder(input NodeT) *CallNodeT {
 		// This is false for all calls above the root
 		// call being simplified and true for the root
 		// and all calls below it.
-		binder.simplified {
+		binder.IsSimplified() {
 
 		return binder
 	}
@@ -556,16 +548,6 @@ func (builder *templateBuilderT) literal(value constant.Value, typ types.Type) N
 	return literal
 }
 
-func nodeType(node NodeT) types.Type {
-	switch node := node.(type) {
-	case *LiteralNodeT:
-		return node.Type
-	case *ReferenceNodeT:
-		return node.Variable.Type
-	}
-	panic(fmt.Sprintf("no type for %v", node))
-}
-
 //----------------------------------------------------------------
 // Expressions
 
@@ -588,8 +570,8 @@ func (match *patternMatchT) evaluateExpression(
 		return expressionValueT{value: expression.value}, true
 	case variablePattern:
 		input := match.inputs[expression.name]
-		value, _ := literalConstant(input)
-		return expressionValueT{value: value, typ: nodeType(input)}, true
+		value, _ := LiteralConstant(input)
+		return expressionValueT{value: value, typ: ValueType(input)}, true
 	case typePattern:
 		return expressionValueT{typ: match.resolveType(expression.typeName)}, true
 	case conversionPattern:
@@ -602,7 +584,7 @@ func (match *patternMatchT) evaluateExpression(
 		if !isInteger {
 			return arg, false
 		}
-		return expressionValueT{wrapInt(arg.value, typ), typ}, true
+		return expressionValueT{WrapInt(arg.value, typ), typ}, true
 	case expressionPattern:
 		args := make([]expressionValueT, len(expression.args))
 		for i, arg := range expression.args {
@@ -614,7 +596,7 @@ func (match *patternMatchT) evaluateExpression(
 		}
 		result, okay := expressionFunctions[expression.name](args)
 		if okay && wrap && result.value != nil && result.typ != nil {
-			result.value = wrapInt(result.value, result.typ)
+			result.value = WrapInt(result.value, result.typ)
 		}
 		return result, okay
 	}

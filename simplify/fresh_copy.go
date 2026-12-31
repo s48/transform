@@ -1,10 +1,12 @@
 // Copyright 2026 Richard Kelsey. All rights reserved.
 // See file LICENSE for notices and license.
 
-package cps
+package simplify
 
 import (
 	"slices"
+
+	. "github.com/s48/transform/cps"
 )
 
 // Removing copies of aggregates that are newly made and not used after
@@ -19,28 +21,14 @@ import (
 //   - All of src's other uses are in those calls, and none of them keeps
 //     a pointer to src.  src then has no aliases and is not used after
 //     the copy.
+//     A pointer into src (see PointerIntoInputT) is treated as part of
+//     it: the pointer's uses must also come before the copy and not keep
+//     it.
 //   - All of dest's other uses come after the copy, so none of them sees
 //     dest before it is set, as one in another branch of an 'if' would.
 //
 // This only looks at the calls before the copy in its lambda.  Copies of
 // aggregates made outside a loop, as for 'for' loops, need flow analysis.
-
-// Implemented by primops that take aggregates as inputs.  InputKept
-// returns true if 'call' keeps or returns a pointer to, or into, its i'th
-// input, and false if it uses the input only while it runs.
-type InputKeptT interface {
-	InputKept(call *CallNodeT, i int) bool
-}
-
-// Implemented by primops that make pointers into aggregates, such as to an
-// array's element.  PointerIntoInput returns true if 'call's first output
-// is a pointer into its i'th input, and it does not otherwise keep the
-// input.  Any other outputs must not refer to the input.
-// The pointer is then treated as part of the aggregate: its uses must also
-// come before the copy and not keep it.
-type PointerIntoInputT interface {
-	PointerIntoInput(call *CallNodeT, i int) bool
-}
 
 func RemoveFreshCopies(top *CallNodeT) {
 	copies := []*CallNodeT{}
@@ -78,7 +66,7 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 	if destVar == srcVar || !isNew(destVar) || !isNew(srcVar) {
 		return false
 	}
-	// leastCommonAncestor needs a []NodeT and destVar.Refs is
+	// LeastCommonAncestor needs a []NodeT and destVar.Refs is
 	// a []*ReferenceNodeT.  Go's polymorphism is limited.
 	refs := make([]NodeT, len(destVar.Refs))
 	for i, ref := range destVar.Refs {
@@ -86,7 +74,7 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 	}
 	// All references to destVar must be after copyCall, which
 	// means they will happen after it.
-	if leastCommonAncestor(refs) != copyCall {
+	if LeastCommonAncestor(refs) != copyCall {
 		return false
 	}
 
@@ -100,22 +88,22 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 	for i := 0; i < len(srcVars) && isFresh; i++ {
 		for _, ref := range srcVars[i].Refs {
 			srcRefCount += 1
-			parent := ref.parent
+			parent := ref.Parent()
 			if parent == copyCall {
 				continue
 			}
 			pointerInto, ok := parent.Primop.(PointerIntoInputT)
-			if ok && pointerInto.PointerIntoInput(parent, ref.index) {
+			if ok && pointerInto.PointerIntoInput(parent, ref.Index()) {
 				Push(&srcVars, parent.Outputs[0])
 			} else {
 				primop, ok := parent.Primop.(InputKeptT)
-				if !ok || primop.InputKept(parent, ref.index) {
+				if !ok || primop.InputKept(parent, ref.Index()) {
 					// lose, source may be stored somewhere
 					isFresh = false
 					break
 				}
 			}
-			parent.flag += 1
+			parent.SetFlag(parent.Flag() + 1)
 		}
 	}
 
@@ -124,7 +112,7 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 		srcRefsFound := 1 // the copy call's
 		// Walk up from the copy call until both srcVar and destVar
 		// have been bound.
-		for call := copyCall.parent; bindersFound < 2; call = call.parent {
+		for call := copyCall.Parent(); bindersFound < 2; call = call.Parent() {
 			if call == nil || call.CallType != CallExit {
 				// lose, a binder is outside the copy call's lambda, so
 				// the copy may be done more than once for each binding
@@ -134,7 +122,7 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 				bindersFound += 1
 			} else {
 				// Note that we found references to srcVar.
-				srcRefsFound += call.flag
+				srcRefsFound += call.Flag()
 			}
 		}
 		if srcRefsFound < srcRefCount {
@@ -144,7 +132,7 @@ func isFreshCopy(copyCall *CallNodeT) bool {
 	}
 	for _, vart := range srcVars {
 		for _, ref := range vart.Refs {
-			ref.parent.flag = 0
+			ref.Parent().SetFlag(0)
 		}
 	}
 	return isFresh

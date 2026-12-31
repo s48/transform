@@ -1,15 +1,19 @@
 This is a reimplementation of the transformation compiler that I wrote as part of my PhD research.  The original was written in Scheme, the one here is written in Go.  A version of the original can be found in the `ps-compiler` directory of Scheme48 (http://s48.org).
 
-The compiler is incomplete.  There is a front end for a subset of Go in the `front` directory but as yet no back end, other than a generic register allocator.  Many of the optimizations in the Scheme version are missing as well.
+There is a front end for a subset of Go in the `front` directory and a backend for RISC-V in https://github.com/s48/riscv/compiler.
 
-On the other hand, this Go version uses a simpler CPS node sturcture and, unlike the original, includes a complete conversion to Static Single Assignment form.
+This Go version uses a simpler CPS node sturcture and, unlike the original, includes a complete conversion to Static Single Assignment form.
 
 Directories:
- cps - The core of the transformational compiler.
- front - A front end for a subset of Go.
- util - Random utilities.
- test - Test application and a small collection of input files.
+ cps - The CPS intermediate language and various utilities.
  doc - My dissertation and a couple of other papers.
+ front - A front end for a subset of Go.
+ loop - Induction variable elimination, loop-invariant code motion, and loop unrolling.
+ regs - Register allocation.
+ simplify - Static-single assignment, constant folding, and other optimizations.
+ util - Random utilities.
+
+Much of the newer code, especially the loop optimizations, have been developed using Claude code.
 
 The `doc` directory has three papers:
 

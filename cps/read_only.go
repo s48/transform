@@ -33,6 +33,21 @@ type InputWrittenT interface {
 	InputWritten(call *CallNodeT, i int) bool
 }
 
+// Implemented by primops that take aggregates as inputs.  InputKept
+// returns true if 'call' keeps or returns a pointer to, or into, its i'th
+// input, and false if it uses the input only while it runs.
+type InputKeptT interface {
+	InputKept(call *CallNodeT, i int) bool
+}
+
+// Implemented by primops that make pointers into aggregates, such as to an
+// array's element.  PointerIntoInput returns true if 'call's first output
+// is a pointer into its i'th input, and it does not otherwise keep the
+// input.  Any other outputs must not refer to the input.
+type PointerIntoInputT interface {
+	PointerIntoInput(call *CallNodeT, i int) bool
+}
+
 // The flag on a package procedure's variable that says which of its
 // parameters' data is only read, a []bool.  FindReadOnly sets it for the
 // procedures of the package being compiled, and the back end sets it

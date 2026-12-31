@@ -139,7 +139,7 @@ func FindLoops[B LoopBlockerT[B]](blocks []B) []B {
 		}
 	}
 
-	findDominators(
+	FindDominators(
 		blocks[0],
 		func(block B) []B { return block.Loop().Next },
 		func(block B, dominator B) { block.Loop().dominator = dominator })
@@ -220,4 +220,91 @@ func addLoopBlocks[B LoopBlockerT[B]](header B, block B) {
 // a loop in it.
 func IsInLoop[B LoopBlockerT[B]](block B, header B) bool {
 	return block == header || header.Loop().otherBlocks.Contains(block)
+}
+
+// Whether every path from the procedure's entry to 'block' goes through
+// 'dominator'.  A block dominates itself.
+func Dominates[B LoopBlockerT[B]](dominator B, block B) bool {
+	var none B
+	for {
+		if block == dominator {
+			return true
+		}
+		// The entry is the only block that is its own dominator.
+		next := block.Loop().dominator
+		if next == block || next == none {
+			return false
+		}
+		block = next
+	}
+}
+
+//----------------------------------------------------------------
+// Cooper, Keith D.; Harvey, Timothy J; Kennedy, Ken (2001).
+// "A Simple, Fast Dominance Algorithm"
+
+// Calls 'setResult' on each node that can be reached from 'rootNode' by way
+// of 'succ', and on the node's immediate dominator.  The root is its own.
+func FindDominators[T comparable](rootNode T, succ func(T) []T, setResult func(T, T)) {
+	nodes := []T{}
+	indexes := map[T]int{}
+	var findNodes func(node T)
+	findNodes = func(node T) {
+		Push(&nodes, node)
+		indexes[node] = 1 // just a placeholder
+		for _, child := range succ(node) {
+			if indexes[child] == 0 {
+				findNodes(child)
+			}
+		}
+	}
+	findNodes(rootNode)
+	slices.Reverse(nodes) // preorder -> postorder
+	for i, node := range nodes {
+		indexes[node] = i
+	}
+	predecessors := map[int][]int{}
+	// Walk the nodes in preorder so that the predecessors are
+	// in the right order for the algorithm (a node's first predecessor
+	// must be before it the preorder).
+	for i := len(nodes) - 1; 0 <= i; i-- {
+		node := nodes[i]
+		for _, successor := range succ(node) {
+			index := indexes[successor]
+			predecessors[index] = append(predecessors[index], i)
+		}
+	}
+	// Nodes are indexed postorder, so the start node has the highest index.
+	root := len(nodes) - 1
+	doms := make([]int, len(nodes))
+	for i := range doms {
+		doms[i] = -1
+	}
+	doms[root] = root
+	changed := true
+	for changed {
+		changed = false
+		for i := root - 1; 0 <= i; i-- {
+			newIdom := predecessors[i][0]
+			for _, other := range predecessors[i][1:] {
+				if doms[other] != -1 {
+					for other != newIdom {
+						for other < newIdom {
+							other = doms[other]
+						}
+						for newIdom < other {
+							newIdom = doms[newIdom]
+						}
+					}
+				}
+			}
+			if doms[i] != newIdom {
+				doms[i] = newIdom
+				changed = true
+			}
+		}
+	}
+	for i, node := range nodes {
+		setResult(node, nodes[doms[i]])
+	}
 }

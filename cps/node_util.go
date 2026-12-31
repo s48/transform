@@ -327,7 +327,7 @@ func copyCall(node *CallNodeT, proc *CallNodeT) *CallNodeT {
 	outputs := make([]*VariableT, len(node.Outputs))
 	for i, oldVar := range node.Outputs {
 		if oldVar != nil {
-			newVar := copyVariable(oldVar)
+			newVar := MakeVariableLike(oldVar)
 			oldVar.Copy = newVar
 			outputs[i] = newVar
 		}
@@ -362,7 +362,7 @@ func copyCall(node *CallNodeT, proc *CallNodeT) *CallNodeT {
 	return newNode
 }
 
-func copyVariable(oldVar *VariableT) *VariableT {
+func MakeVariableLike(oldVar *VariableT) *VariableT {
 	newVar := MakeVariable(oldVar.Name, oldVar.Type)
 	// Could use golang.org/x/exp.maps.Copy(newVar.Flags, oldVar.Flags)
 	for k, v := range oldVar.Flags {
@@ -372,7 +372,7 @@ func copyVariable(oldVar *VariableT) *VariableT {
 }
 
 // The Copy fields of 'vars', with nil for a nil variable.
-func copyVariables(vars []*VariableT) []*VariableT {
+func VariableCopies(vars []*VariableT) []*VariableT {
 	result := make([]*VariableT, len(vars))
 	for i, vart := range vars {
 		if vart != nil {
@@ -385,12 +385,12 @@ func copyVariables(vars []*VariableT) []*VariableT {
 // A copy of 'call', which is not a lambda and has no lambdas as inputs,
 // without its next calls.  References to variables with a Copy are to
 // the copy, and the outputs' copies are in their Copy fields.
-func copyOneCall(call *CallNodeT) *CallNodeT {
+func CopyOneCall(call *CallNodeT) *CallNodeT {
 	inputs := make([]NodeT, len(call.Inputs))
 	for i, input := range call.Inputs {
 		inputs[i] = CopyNodeTree(input)
 	}
-	outputs := copyVariables(call.Outputs)
+	outputs := VariableCopies(call.Outputs)
 	copied := MakeCall(call.Primop, outputs, inputs...)
 	copied.source = call.source
 	copied.Next = make([]*CallNodeT, len(call.Next))
@@ -399,11 +399,11 @@ func copyOneCall(call *CallNodeT) *CallNodeT {
 
 // The variables in 'vars' that are referenced in 'node', which may be in
 // lambdas in it, in the order that they are in 'vars'.
-func referencedIn(node *CallNodeT, vars []*VariableT) []*VariableT {
+func ReferencedIn(node *CallNodeT, vars []*VariableT) []*VariableT {
 	used := []*VariableT{}
 	for _, vart := range vars {
 		if slices.ContainsFunc(vart.Refs,
-			func(ref *ReferenceNodeT) bool { return isAncestor(ref, node) }) {
+			func(ref *ReferenceNodeT) bool { return IsAncestor(ref, node) }) {
 
 			used = append(used, vart)
 		}
@@ -415,7 +415,7 @@ func referencedIn(node *CallNodeT, vars []*VariableT) []*VariableT {
 // and in lambdas, and are bound outside of them, in the order that they are
 // first used.  Variables that aren't bound by a call, such as those of
 // packages, are left out.
-func freeVariables(calls ...*CallNodeT) []*VariableT {
+func FreeVariables(calls ...*CallNodeT) []*VariableT {
 	free := []*VariableT{}
 	seen := util.NewSet[*VariableT]() // the variables in 'free' and those bound in 'calls'
 	var walk func(call *CallNodeT)
@@ -447,12 +447,12 @@ func freeVariables(calls ...*CallNodeT) []*VariableT {
 
 // Replaces the references to each of 'vars' in 'node' with references to
 // a new copy of it, and returns the copies.
-func replaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
+func ReplaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
 	params := make([]*VariableT, len(vars))
 	for i, vart := range vars {
-		params[i] = copyVariable(vart)
+		params[i] = MakeVariableLike(vart)
 		for _, ref := range slices.Clone(vart.Refs) {
-			if isAncestor(ref, node) {
+			if IsAncestor(ref, node) {
 				ReplaceInput(ref, MakeReferenceNode(params[i]))
 			}
 		}
@@ -474,7 +474,7 @@ func replaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
 // gives up when it finds a let or letrec that binds one.  This means
 // that it won't find identical joint points.
 
-func identicalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*VariableT) bool {
+func IdenticalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*VariableT) bool {
 	if !(x.Primop == y.Primop &&
 		len(x.Inputs) == len(y.Inputs) &&
 		len(x.Outputs) == len(y.Outputs) &&
@@ -485,7 +485,7 @@ func identicalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*Var
 	for i, input := range x.Inputs {
 		counterpart, found := counterparts[x.InputVariable(i)]
 		if !((found && y.InputVariable(i) == counterpart) ||
-			sameValue(input, y.Inputs[i])) {
+			SameValue(input, y.Inputs[i])) {
 
 			return false
 		}
@@ -504,7 +504,7 @@ func identicalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*Var
 		}
 	}
 	for i, next := range x.Next {
-		if !identicalCalls(next, y.Next[i], counterparts) {
+		if !IdenticalCalls(next, y.Next[i], counterparts) {
 			return false
 		}
 	}
@@ -513,7 +513,7 @@ func identicalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*Var
 
 // True if 'x' and 'y' are references to the same variable, or literals
 // with the same value and type.
-func sameValue(x NodeT, y NodeT) bool {
+func SameValue(x NodeT, y NodeT) bool {
 	if IsReferenceNode(x) && IsReferenceNode(y) {
 		return x.(*ReferenceNodeT).Variable == y.(*ReferenceNodeT).Variable
 	}
@@ -590,7 +590,7 @@ func LambdaBinding(call *CallNodeT) *VariableT {
 
 // Disconnect 'call' and return the variable it was bound to.
 
-func unbindLambda(call *CallNodeT) *VariableT {
+func UnbindLambda(call *CallNodeT) *VariableT {
 	binder := call.parent
 	index := call.Index()
 	vars := binder.Outputs
@@ -660,7 +660,7 @@ func markAncestors(node NodeT, flag int) {
 
 // Does N have an ancestor with a set flag?
 
-func hasMarkedAncestor(node NodeT) bool {
+func HasMarkedAncestor(node NodeT) bool {
 	for ; !IsNil(node); node = node.Parent() {
 		if node.Flag() != 0 {
 			return true
@@ -682,16 +682,16 @@ func hasUnmarkedAncestor(node NodeT) bool {
 
 // Is ancestor an ancestor of node?
 
-func isAncestor(node NodeT, ancestor NodeT) bool {
+func IsAncestor(node NodeT, ancestor NodeT) bool {
 	ancestor.SetFlag(1)
-	result := hasMarkedAncestor(node)
+	result := HasMarkedAncestor(node)
 	ancestor.SetFlag(0)
 	return result
 }
 
 // The number of ancestors that 'node' has.
 
-func treeDepth(node NodeT) int {
+func TreeDepth(node NodeT) int {
 	depth := 0
 	for parent := node.Parent(); !IsNil(parent); parent = parent.Parent() {
 		depth += 1
@@ -720,7 +720,7 @@ func unmarkAncestorsTo(start NodeT, end NodeT) {
 
 // Return the lowest node that is above all NODES
 
-func leastCommonAncestor(nodes []NodeT) NodeT {
+func LeastCommonAncestor(nodes []NodeT) NodeT {
 	top := nodes[0]
 	markAncestors(top, 1)
 	for i := 0; i < len(nodes); i++ {

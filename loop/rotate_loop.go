@@ -52,11 +52,12 @@
 // loop's body is done at least once, which is where loop-invariant code
 // motion (see licm.go) moves calls to.
 
-package cps
+package loop
 
 import (
 	"slices"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -102,7 +103,7 @@ func RotateLoops(top *CallNodeT) bool {
 // which goes on in the loop and the other of which leaves it, the calls
 // in the header before the test have one next call each and don't bind
 // lambdas, and the loop lambda is bound by a let or a letrec.
-func (loop *LoopBlockT) rotate() *CallNodeT {
+func (loop *loopBlockT) rotate() *CallNodeT {
 	lambda := loop.Start
 	test := loop.End
 	loopVar := LambdaBinding(lambda)
@@ -135,8 +136,8 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 			}
 		}
 	}
-	bodyUses := referencedIn(body, bound)
-	leaveUses := referencedIn(leave, bound)
+	bodyUses := ReferencedIn(body, bound)
+	leaveUses := ReferencedIn(leave, bound)
 
 	// exit = (lambda (leaveUses') <leave>)
 	exitVar := makeExit(leave, leaveUses, lambda.Next[0])
@@ -145,19 +146,19 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 	// L2 instead.
 	l2Var := MakeVariable(lambda.Name, nil)
 	for _, ref := range slices.Clone(loopVar.Refs) {
-		if isAncestor(ref, body) {
+		if IsAncestor(ref, body) {
 			ReplaceInput(ref, MakeReferenceNode(l2Var))
 		}
 	}
 	bVar := MakeVariable("body", nil)
-	bParams := replaceReferences(body, bodyUses)
+	bParams := ReplaceReferences(body, bodyUses)
 	bLambda := MakeLambda("body", JumpLambda, bParams)
 	DetachNext(body)
 	AttachNext(bLambda, body)
 
 	// L2 = (lambda (params') H' (if test' (jump B bodyUses') (jump exit leaveUses')))
 	for _, vart := range bound {
-		vart.Copy = copyVariable(vart)
+		vart.Copy = MakeVariableLike(vart)
 	}
 	l2Params := make([]*VariableT, len(lambda.Outputs))
 	for i, param := range lambda.Outputs {
@@ -166,12 +167,12 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 	l2Lambda := MakeLambda(lambda.Name, JumpLambda, l2Params)
 	last := l2Lambda
 	for _, call := range append(header, test) {
-		copied := copyOneCall(call)
+		copied := CopyOneCall(call)
 		AttachNext(last, copied)
 		last = copied
 	}
-	AttachNext(last, makeJump(bVar, copyVariables(bodyUses)), bodyIndex)
-	AttachNext(last, makeJump(exitVar, copyVariables(leaveUses)), leaveIndex)
+	AttachNext(last, makeJump(bVar, VariableCopies(bodyUses)), bodyIndex)
+	AttachNext(last, makeJump(exitVar, VariableCopies(leaveUses)), leaveIndex)
 	for _, vart := range bound {
 		vart.Copy = nil
 	}
@@ -190,7 +191,7 @@ func (loop *LoopBlockT) rotate() *CallNodeT {
 // If the loop's header ends with a test that has two arms, one of which
 // goes on in the loop and the other of which leaves it, this is the index
 // of the one that leaves.  Otherwise it is -1.
-func (loop *LoopBlockT) leaveIndex() int {
+func (loop *loopBlockT) leaveIndex() int {
 	// The header's Next blocks are those of the test's arms, in the same
 	// order.
 	if len(loop.End.Next) != 2 || IsInLoop(loop.Next[0], loop) == IsInLoop(loop.Next[1], loop) {
@@ -209,7 +210,7 @@ func (loop *LoopBlockT) leaveIndex() int {
 // bound to.
 func makeExit(arm *CallNodeT, uses []*VariableT, before *CallNodeT) *VariableT {
 	exitVar := MakeVariable("exit", nil)
-	exitLambda := MakeLambda("exit", JumpLambda, replaceReferences(arm, uses))
+	exitLambda := MakeLambda("exit", JumpLambda, ReplaceReferences(arm, uses))
 	bindLambda(exitVar, exitLambda, before)
 	test := arm.Parent()
 	index := arm.Index()

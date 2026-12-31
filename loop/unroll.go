@@ -35,7 +35,7 @@
 // loop but aren't part of it, as for a 'break'.  So that the copies can
 // share these they are moved to before the loop.
 
-package cps
+package loop
 
 import (
 	"cmp"
@@ -43,6 +43,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	. "github.com/s48/transform/cps"
 )
 
 // A loop that is done more than once is unrolled only if this is at least
@@ -63,7 +65,7 @@ func UnrollLoop(top *CallNodeT, mayGrow bool) bool {
 		if proc.CallType != ProcLambda {
 			continue
 		}
-		blocks, headers := FindLoopBlocks(proc, MakeLoopBlock)
+		blocks, headers := FindLoopBlocks(proc, makeLoopBlock)
 		for _, loop := range headers {
 			if loop.unroll(blocks, mayGrow) {
 				return true
@@ -82,7 +84,7 @@ func UnrollLoop(top *CallNodeT, mayGrow bool) bool {
 // before its test are copied.  Any other loop is unrolled only if it has
 // no loops in it.  If the inner loops can be unrolled then this one can be
 // considered once they have been.
-func (loop *LoopBlockT) unroll(blocks []*LoopBlockT, mayGrow bool) bool {
+func (loop *loopBlockT) unroll(blocks []*loopBlockT, mayGrow bool) bool {
 	lambda := loop.Start
 	loopVar := LambdaBinding(lambda)
 	if loopVar == nil || len(lambda.Parent().Inputs) != 1 {
@@ -122,7 +124,7 @@ func (loop *LoopBlockT) unroll(blocks []*LoopBlockT, mayGrow bool) bool {
 		}
 		ReplaceNext(test, DetachNext(test.Next[arm]))
 		for _, ref := range slices.Clone(loopVar.Refs) {
-			if isAncestor(ref, copied) {
+			if IsAncestor(ref, copied) {
 				ReplaceInput(ref, MakeReferenceNode(next))
 			}
 		}
@@ -131,7 +133,7 @@ func (loop *LoopBlockT) unroll(blocks []*LoopBlockT, mayGrow bool) bool {
 		bindLambda(next, copied, letrec)
 	}
 	for _, ref := range slices.Clone(loopVar.Refs) {
-		if !isAncestor(ref, lambda) {
+		if !IsAncestor(ref, lambda) {
 			ReplaceInput(ref, MakeReferenceNode(next))
 		}
 	}
@@ -150,7 +152,7 @@ type counterT struct {
 // The loop's counter, or nil if it has none, or if the loop is done more
 // than maxUnrolledSize times.  'leaveIndex' is the arm of the loop's test
 // that leaves the loop.
-func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
+func (loop *loopBlockT) findCounter(leaveIndex int) *counterT {
 	test := loop.End
 	comparison := CallComparison(test)
 	if comparison == token.ILLEGAL {
@@ -160,7 +162,7 @@ func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
 	if IsLiteralNode(test.Inputs[0]) {
 		side = 1
 	}
-	limit, isLimit := literalConstant(test.Inputs[1-side])
+	limit, isLimit := LiteralConstant(test.Inputs[1-side])
 	vart := test.InputVariable(side)
 	index := slices.Index(loop.Start.Outputs, vart)
 	if !isLimit || vart == nil || index == -1 {
@@ -199,10 +201,10 @@ func (loop *LoopBlockT) findCounter(leaveIndex int) *counterT {
 
 // The variable or literal that every jump into the loop passes for its
 // lambda's parameter 'index', or nil if they don't all pass the same one.
-func (loop *LoopBlockT) entryArgument(index int) NodeT {
+func (loop *loopBlockT) entryArgument(index int) NodeT {
 	first := loop.Entries[0].End.Inputs[index+1]
 	for _, entry := range loop.Entries[1:] {
-		if !sameValue(first, entry.End.Inputs[index+1]) {
+		if !SameValue(first, entry.End.Inputs[index+1]) {
 			return nil
 		}
 	}
@@ -225,13 +227,13 @@ func (loop *LoopBlockT) entryArgument(index int) NodeT {
 //
 // An arm that is only a jump or a return is left where it is, as it is no
 // larger than the jump that would replace it.
-func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) [][]*CallNodeT {
+func (loop *loopBlockT) findExits(blocks []*loopBlockT) [][]*CallNodeT {
 	exits := [][]*CallNodeT{}
 	for _, block := range blocks {
 		start := block.Start
 		parent := start.Parent()
 		if start.CallType == ProcLambda || len(start.Next) == 0 ||
-			IsInLoop(block, loop) || !IsInLoop(parent.Block.(*LoopBlockT), loop) {
+			IsInLoop(block, loop) || !IsInLoop(parent.Block.(*loopBlockT), loop) {
 
 			continue
 		}
@@ -248,14 +250,14 @@ func (loop *LoopBlockT) findExits(blocks []*LoopBlockT) [][]*CallNodeT {
 		exits = append(exits, exit)
 	}
 	slices.SortStableFunc(exits, func(x, y []*CallNodeT) int {
-		return cmp.Compare(treeDepth(x[0]), treeDepth(y[0]))
+		return cmp.Compare(TreeDepth(x[0]), TreeDepth(y[0]))
 	})
 	return exits
 }
 
 // Moves 'exits', from findExits, to just before the call that binds the
 // loop's lambda.
-func (loop *LoopBlockT) moveExits(exits [][]*CallNodeT) {
+func (loop *loopBlockT) moveExits(exits [][]*CallNodeT) {
 	lambda := loop.Start
 	for _, exit := range exits {
 		if exit[0].IsLambda() {
@@ -276,7 +278,7 @@ func moveLambdas(lambdas []*CallNodeT, from *CallNodeT) {
 	MarkChanged(lambdas[0])
 	varts := make([]*VariableT, len(lambdas))
 	for i, lambda := range lambdas {
-		varts[i] = unbindLambda(lambda)
+		varts[i] = UnbindLambda(lambda)
 	}
 	binding := MakeCall(binder.Primop, varts)
 	binding.Inputs = make([]NodeT, len(lambdas))
@@ -298,7 +300,7 @@ func moveLambdas(lambdas []*CallNodeT, from *CallNodeT) {
 	// This also replaces the references that were just added to jumps that
 	// are in the lambdas.
 	for _, lambda := range lambdas {
-		for _, param := range replaceReferences(lambda, uses) {
+		for _, param := range ReplaceReferences(lambda, uses) {
 			param.Binder = lambda
 			lambda.Outputs = append(lambda.Outputs, param)
 		}
@@ -310,6 +312,6 @@ func moveLambdas(lambdas []*CallNodeT, from *CallNodeT) {
 // includes its parameters.
 func freeAndBoundIn(calls []*CallNodeT, lambda *CallNodeT) []*VariableT {
 	return Filter(
-		func(vart *VariableT) bool { return isAncestor(vart.Binder, lambda) },
-		freeVariables(calls...))
+		func(vart *VariableT) bool { return IsAncestor(vart.Binder, lambda) },
+		FreeVariables(calls...))
 }

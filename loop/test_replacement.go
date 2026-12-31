@@ -28,13 +28,15 @@
 // a loop that runs zero times because 'n' is a large negative number,
 // and neither are i + s and n - s.
 
-package cps
+package loop
 
 import (
 	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
+
+	. "github.com/s48/transform/cps"
 )
 
 // If the only uses of the induction variable, other than by calls whose
@@ -109,7 +111,7 @@ func (induction *inductionT) isTest(call *CallNodeT, iIndex int) bool {
 func (induction *inductionT) isBackArgument(ref *ReferenceNodeT, inductionIndex int) bool {
 	return ref.Index() == inductionIndex+1 &&
 		slices.ContainsFunc(induction.loop.BackEdges,
-			func(back *LoopBlockT) bool { return back.End == ref.Parent() })
+			func(back *loopBlockT) bool { return back.End == ref.Parent() })
 }
 
 // Whether 'call' is arithmetic whose output is unused, or is used only
@@ -164,12 +166,12 @@ func (induction *inductionT) replaceIncrementTest(test *CallNodeT) {
 	}
 	increment := test.InputVariable(iIndex).Binder
 	c, _ := literalInt(increment.Inputs[1])
-	literal := MakeLiteral(constant.MakeInt64(-c), nodeType(increment.Inputs[1]))
+	literal := MakeLiteral(constant.MakeInt64(-c), ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
-	output := copyVariable(increment.Outputs[0])
+	output := MakeVariableLike(increment.Outputs[0])
 	limit := MakeCall(increment.Primop, []*VariableT{output},
 		CopyNodeTree(test.Inputs[1-iIndex]), literal)
-	limit.source = increment.source
+	limit.SetSource(increment.Source())
 	InsertCallParent(induction.loop.Start.Parent(), limit)
 	n := MakeReferenceNode(output)
 	induction.replaceTest(test, iIndex, n)

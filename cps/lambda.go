@@ -137,7 +137,7 @@ func addToProc(lambda *CallNodeT, proc *CallNodeT) {
 
 // Puts 'lambda', which is in no proc lambda, in the one that its parent
 // is in.
-func addToEnclosingProc(lambda *CallNodeT) {
+func AddToEnclosingProc(lambda *CallNodeT) {
 	addToProc(lambda, EnclosingProc(lambda.parent))
 }
 
@@ -155,7 +155,7 @@ func removeFromProc(call *CallNodeT) {
 
 // 'proc', a proc lambda, has become a jump lambda.  It and the lambdas
 // directly in it are now directly in the proc lambda that it is in.
-func procBecomesJump(proc *CallNodeT) {
+func ProcBecomesJump(proc *CallNodeT) {
 	outer := EnclosingProc(proc.parent)
 	removeFromProc(proc)
 	for lambda := range proc.Lambda.ProcLambdas.All() {
@@ -169,7 +169,7 @@ func procBecomesJump(proc *CallNodeT) {
 }
 
 // 'lambda', a jump lambda, has become a call exit.
-func jumpBecomesExit(lambda *CallNodeT) {
+func JumpBecomesExit(lambda *CallNodeT) {
 	removeFromProc(lambda)
 	lambda.Lambda = nil
 }

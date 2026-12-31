@@ -39,11 +39,12 @@
 // copies it is that pointer plus a constant.  If the loop were unrolled
 // first then every copy would get pointers of its own to step.
 
-package cps
+package loop
 
 import (
 	"slices"
 
+	. "github.com/s48/transform/cps"
 	"github.com/s48/transform/util"
 )
 
@@ -70,8 +71,8 @@ func UnrollLoopsByFactor(top *CallNodeT) bool {
 		}
 		done := util.NewSet[*CallNodeT]()
 		for {
-			blocks, headers := FindLoopBlocks(proc, MakeLoopBlock)
-			index := slices.IndexFunc(headers, func(loop *LoopBlockT) bool {
+			blocks, headers := FindLoopBlocks(proc, makeLoopBlock)
+			index := slices.IndexFunc(headers, func(loop *loopBlockT) bool {
 				if done.Contains(loop.Start) {
 					return false
 				}
@@ -90,7 +91,7 @@ func UnrollLoopsByFactor(top *CallNodeT) bool {
 // it, it has no suitable test, or there is no factor for it.  'blocks' has
 // all of the blocks in the loop's procedure, as FindLoopBlocks returns them.
 // If this makes a second loop then its lambda is added to 'done'.
-func (loop *LoopBlockT) unrollByFactor(blocks []*LoopBlockT, done util.SetT[*CallNodeT]) bool {
+func (loop *loopBlockT) unrollByFactor(blocks []*loopBlockT, done util.SetT[*CallNodeT]) bool {
 	lambda := loop.Start
 	loopVar := LambdaBinding(lambda)
 	if 0 < len(loop.LoopChildren) || loopVar == nil || len(lambda.Parent().Inputs) != 1 {
@@ -149,6 +150,6 @@ func chainCopies(loopVar *VariableT, copies []*CallNodeT) {
 // The first jump to 'lambdaVar' that is in 'lambda'.
 func jumpIn(lambdaVar *VariableT, lambda *CallNodeT) *CallNodeT {
 	index := slices.IndexFunc(lambdaVar.Refs,
-		func(ref *ReferenceNodeT) bool { return isAncestor(ref, lambda) })
+		func(ref *ReferenceNodeT) bool { return IsAncestor(ref, lambda) })
 	return lambdaVar.Refs[index].Parent()
 }
