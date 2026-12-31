@@ -72,14 +72,18 @@ func UnrollLoopsByFactor(top *CallNodeT) bool {
 		done := util.NewSet[*CallNodeT]()
 		for {
 			blocks, headers := FindLoopBlocks(proc, makeLoopBlock)
-			index := slices.IndexFunc(headers, func(loop *loopBlockT) bool {
+			change := false
+			for _, loop := range headers {
 				if done.Contains(loop.Start) {
-					return false
+					continue
 				}
 				done.Add(loop.Start)
-				return loop.unrollByFactor(blocks, done)
-			})
-			if index == -1 {
+				if loop.unrollByFactor(blocks, done) {
+					change = true
+					break // 'blocks' is now out of date
+				}
+			}
+			if !change {
 				break
 			}
 		}

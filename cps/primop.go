@@ -6,6 +6,7 @@ package cps
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"math/bits"
 )
 
@@ -150,6 +151,63 @@ func CallComparison(call *CallNodeT) token.Token {
 		return token.ILLEGAL
 	}
 	return primop.Comparison(call)
+}
+
+// What a value in a loop will be once the loop is vectorized, which means
+// that each trip through it does what several did before.  Each of those trips
+// has its own lane in the vector registers.
+type VectorStatusT struct {
+	Kind VectorKindT
+	Step int64 // only for SteppedValue and NextValue
+}
+
+type VectorKindT int
+
+const (
+	// The loop can't be vectorized if this value is used.
+	UnknownValue VectorKindT = iota
+	// The value is the same in every lane, and is left as it is.
+	UniformValue
+	// The value goes up by Step from each lane to the next.  It is left as it
+	// is, which makes it the value for the first lane.
+	SteppedValue
+	// What a SteppedValue will be on the next trip.  This isn't Step more than
+	// it is now, as it was in the original loop, but that times the number of
+	// lanes that are used.
+	NextValue
+	// The value is a vector, with a separate value in each lane.
+	VectorValue
+)
+
+// Primops with calls that a vector primop can do for several trips through a
+// loop at once implement this, for the vectorizer (see loop/vectorize.go).
+// 'inputs' has the status of each of the call's inputs.  VectorCall returns
+// nil if there is no vector primop for the call with those.
+type VectorizablePrimopT interface {
+	VectorCall(call *CallNodeT, inputs []VectorStatusT) *VectorCallT
+}
+
+// How to do a call for several trips at once.  The vector call has the same
+// inputs as the original with one more at the end, which is the number of
+// lanes to use.  Its output, if it has one, is a VectorValue.
+type VectorCallT struct {
+	Primop     PrimopT
+	OutputType types.Type // nil if there is no output
+	// The index of the input that is the address of the first element, for
+	// a load or a store, or -1.  The other elements follow that one.
+	AddressIndex int
+	ElementSize  int // the number of bytes in an element
+	Lanes        int // the largest number of lanes that there can be
+}
+
+// How to do 'call' for several trips at once, or nil if it can't be (see
+// VectorizablePrimopT).
+func VectorCall(call *CallNodeT, inputs []VectorStatusT) *VectorCallT {
+	primop, isVectorizable := call.Primop.(VectorizablePrimopT)
+	if !isVectorizable {
+		return nil
+	}
+	return primop.VectorCall(call, inputs)
 }
 
 var PrimopTable = map[string]PrimopT{}

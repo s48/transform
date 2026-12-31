@@ -260,28 +260,37 @@ func splitOffset(node NodeT) (*VariableT, int64, bool) {
 		if vart.Binder == nil {
 			return vart, offset, true
 		}
-		expression, k := CallExpression(vart.Binder)
-		if expression == NoExpression {
+		added, isAdded := addedConstant(vart.Binder)
+		if !isAdded {
 			return vart, offset, true
 		}
-		value, isInt := literalWord(vart.Binder.Inputs[1])
-		if !isInt {
-			return vart, offset, true
-		}
-		switch expression {
-		case AddExpression:
-			offset += value
-		case SubtractExpression:
-			offset -= value
-		case ScaledAddExpression:
-			offset += value * k
-		default:
-			return vart, offset, true
-		}
+		offset += added
 		node = vart.Binder.Inputs[0]
 	}
 	value, isInt := literalWord(node)
 	return nil, offset + value, isInt
+}
+
+// The constant that 'call' adds to its first input to get its output, if
+// that is what it does.
+func addedConstant(call *CallNodeT) (int64, bool) {
+	expression, k := CallExpression(call)
+	if expression == NoExpression {
+		return 0, false
+	}
+	value, isInt := literalWord(call.Inputs[1])
+	if !isInt {
+		return 0, false
+	}
+	switch expression {
+	case AddExpression:
+		return value, true
+	case SubtractExpression:
+		return -value, true
+	case ScaledAddExpression:
+		return value * k, true
+	}
+	return 0, false
 }
 
 // The value of 'node' as 64 bits, if it is an integer literal.  Subtracting
