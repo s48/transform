@@ -39,9 +39,11 @@ func TestLoopLinks(t *testing.T) {
 		case 0:
 			block.addTestCall(nil, cps.EarlyRegUse, vars, cps.LateRegUse)
 		case 3:
-			block.addTestCall([]*cps.VariableT{inner}, cps.EarlyRegUse, nil, cps.LateRegUse)
+			block.addTestCall([]*cps.VariableT{inner}, cps.EarlyRegUse, nil,
+				cps.LateRegUse)
 		case 4:
-			block.addTestCall([]*cps.VariableT{outer}, cps.EarlyRegUse, nil, cps.LateRegUse)
+			block.addTestCall([]*cps.VariableT{outer}, cps.EarlyRegUse, nil,
+				cps.LateRegUse)
 		case 5:
 			block.addTestCall(vars, cps.EarlyRegUse, nil, cps.LateRegUse)
 		default:
@@ -71,7 +73,9 @@ func TestLoopLinks(t *testing.T) {
 	}
 	outerLoop := blocks[1].loop
 	innerLoop := blocks[2].loop
-	if blocks[3].loop != innerLoop || innerLoop.parent != outerLoop || outerLoop.parent != nil {
+	if blocks[3].loop != innerLoop || innerLoop.parent != outerLoop ||
+		outerLoop.parent != nil {
+
 		t.Fatalf("wrong loops")
 	}
 
@@ -114,7 +118,9 @@ func TestLoopLinks(t *testing.T) {
 		}
 	}
 	starts := blocks[2].liveLinks[inner].link.starts
-	if !slices.Equal(starts, []*linkT{blocks[1].endLinks[inner], blocks[3].endLinks[inner]}) {
+	if !slices.Equal(starts,
+		[]*linkT{blocks[1].endLinks[inner], blocks[3].endLinks[inner]}) {
+
 		t.Errorf("inner header's link has the wrong starts")
 	}
 

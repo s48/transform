@@ -59,7 +59,8 @@ func (induction *inductionT) replaceTests() {
 				switch {
 				case induction.isBackArgument(incrementRef, inductionIndex):
 				case induction.isTest(user, incrementRef.Index()) &&
-					(CallComparison(user) == token.EQL || isSigned(induction.variable.Type)):
+					(CallComparison(user) == token.EQL ||
+						isSigned(induction.variable.Type)):
 					incrementTests = append(incrementTests, user)
 				default:
 					return
@@ -108,7 +109,10 @@ func (induction *inductionT) isTest(call *CallNodeT, iIndex int) bool {
 // Whether 'ref' is the argument that one of the jumps back passes for
 // the induction variable, which is the loop lambda's parameter
 // 'inductionIndex'.
-func (induction *inductionT) isBackArgument(ref *ReferenceNodeT, inductionIndex int) bool {
+func (induction *inductionT) isBackArgument(
+	ref *ReferenceNodeT,
+	inductionIndex int,
+) bool {
 	return ref.Index() == inductionIndex+1 &&
 		slices.ContainsFunc(induction.loop.BackEdges,
 			func(back *loopBlockT) bool { return back.End == ref.Parent() })

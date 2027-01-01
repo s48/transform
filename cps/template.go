@@ -162,7 +162,8 @@ func (maker *templateMakerT) reference(node *ReferenceNodeT) {
 	}
 	binder := vart.Binder
 	if binder == nil || binder.flag == 0 {
-		panic(fmt.Sprintf("variable %s is not bound in the templated procedure", vart))
+		panic(fmt.Sprintf("variable %s is not bound in the templated procedure",
+			vart))
 	}
 	outputIndex := -1
 	for i, output := range binder.Outputs {
@@ -191,7 +192,8 @@ func (template *referenceTemplateT) print(printer *templatePrinterT) NodeT {
 func (template *packageReferenceTemplateT) print(printer *templatePrinterT) NodeT {
 	vart := printer.lookup(template.packagePath, template.name)
 	if vart == nil {
-		panic(fmt.Sprintf("no package variable %s.%s", template.packagePath, template.name))
+		panic(fmt.Sprintf("no package variable %s.%s", template.packagePath,
+			template.name))
 	}
 	node := MakeReferenceNode(vart)
 	node.source = printer.pos(template.source)
@@ -262,7 +264,8 @@ func (maker *templateMakerT) call(call *CallNodeT) {
 func (template *callTemplateT) print(printer *templatePrinterT) NodeT {
 	outputs := make([]*VariableT, len(template.outputs))
 	for i, output := range template.outputs {
-		outputs[i] = MakeVariable(output.Name, output.Type, printer.pos(output.Source))
+		outputs[i] = MakeVariable(output.Name, output.Type,
+			printer.pos(output.Source))
 		maps.Copy(outputs[i].Flags, output.Flags)
 	}
 	call := MakeCall(LookupPrimop(template.primopName), outputs)

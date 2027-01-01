@@ -73,9 +73,10 @@ func Assemble[T any](
 	// goes, so it is left out, and the blocks on either side of it can
 	// fall through to each other.  The first block stays, as it is where
 	// the procedure starts.
-	blocks = append(blocks[:1], slices.DeleteFunc(blocks[1:], func(block *CodeBlockT[T]) bool {
-		return block.size == 0 && block.hasJump
-	})...)
+	blocks = append(blocks[:1],
+		slices.DeleteFunc(blocks[1:], func(block *CodeBlockT[T]) bool {
+			return block.size == 0 && block.hasJump
+		})...)
 	for i, block := range blocks[1:] {
 		blocks[i].fallThrough = block
 	}

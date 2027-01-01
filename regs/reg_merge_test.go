@@ -23,8 +23,10 @@ type testRegisterT struct {
 
 func (reg *testRegisterT) SetClass(class *cps.RegisterClassT) { reg.class = class }
 func (reg *testRegisterT) Class() *cps.RegisterClassT         { return reg.class }
-func (reg *testRegisterT) String() string                     { return "r" + strconv.Itoa(reg.number) }
-func (reg *testRegisterT) Number() int                        { return reg.number }
+func (reg *testRegisterT) String() string {
+	return "r" + strconv.Itoa(reg.number)
+}
+func (reg *testRegisterT) Number() int { return reg.number }
 
 func setTestRegisters(count int) {
 	regs := []cps.RegisterT{}
@@ -95,7 +97,8 @@ func checkAllocation(t *testing.T, alloc *allocatorT) {
 		}
 		for point, registers := range alloc.clobbers {
 			if points[point] && slices.Contains(registers, chain.Register) {
-				t.Fatalf("chain %d is live across a call that changes %s", chain.id, chain.Register)
+				t.Fatalf("chain %d is live across a call that changes %s", chain.id,
+					chain.Register)
 			}
 		}
 		if len(points) != chain.liveRange.size() {
@@ -103,14 +106,17 @@ func checkAllocation(t *testing.T, alloc *allocatorT) {
 		}
 		for i, set := range alloc.chainPoints {
 			if set.Contains(chain) != points[i] {
-				t.Fatalf("chainPoints is wrong for chain %d at point %d", chain.id, i)
+				t.Fatalf("chainPoints is wrong for chain %d at point %d",
+					chain.id, i)
 			}
 		}
 	}
 	for i, x := range chains {
 		for _, y := range chains[:i] {
 			overlap := x.liveRange.conflicts(y.liveRange)
-			if x.conflicts.Contains(y) != overlap || y.conflicts.Contains(x) != overlap {
+			if x.conflicts.Contains(y) != overlap ||
+				y.conflicts.Contains(x) != overlap {
+
 				t.Fatalf("conflicts are wrong for chains %d and %d", x.id, y.id)
 			}
 			if overlap && x.Register == y.Register {
@@ -206,7 +212,8 @@ func TestMergeJump(t *testing.T) {
 	entry.addTestCall([]*cps.VariableT{a, b}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	target := makeRegBlock()
 	target.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{p, q}, cps.LateRegUse)
-	target.addTestCall([]*cps.VariableT{p, q, b}, cps.EarlyRegUse, nil, cps.LateRegUse)
+	target.addTestCall([]*cps.VariableT{p, q, b}, cps.EarlyRegUse, nil,
+		cps.LateRegUse)
 	entry.makeTestJump(target)
 	alloc := allocateTestBlocks([]*regBlockT{entry, target})
 	checkAllocation(t, alloc)
@@ -218,7 +225,9 @@ func TestMergeJump(t *testing.T) {
 	}
 	// The other is copied.
 	moves, _ := alloc.findMoves([]*regBlockT{entry, target})
-	if len(moves) != 1 || len(moves[entry.End].Before) != 0 || len(moves[entry.End].At) != 1 {
+	if len(moves) != 1 || len(moves[entry.End].Before) != 0 ||
+		len(moves[entry.End].At) != 1 {
+
 		t.Errorf("wrong moves")
 	}
 }
@@ -322,7 +331,9 @@ type testCallPrimopT struct {
 
 func (primop testCallPrimopT) Name() string { return "call" }
 
-func (primop testCallPrimopT) ClobberedRegisters(call *cps.CallNodeT) []cps.RegisterT {
+func (primop testCallPrimopT) ClobberedRegisters(
+	call *cps.CallNodeT,
+) []cps.RegisterT {
 	result := slices.Clone(testFixedRegisters)
 	for i, register := range testClass.Registers {
 		if i%2 == 0 && !slices.Contains(result, register) {
@@ -334,7 +345,8 @@ func (primop testCallPrimopT) ClobberedRegisters(call *cps.CallNodeT) []cps.Regi
 
 // Registers that the allocator does not assign.
 var unallocatedTestRegisters = []cps.RegisterT{
-	&testRegisterT{testClass, 100}, &testRegisterT{testClass, 101}, &testRegisterT{testClass, 102},
+	&testRegisterT{testClass, 100}, &testRegisterT{testClass, 101},
+	&testRegisterT{testClass, 102},
 }
 
 // The registers used as fixed registers in tests.  These are either ones
@@ -350,12 +362,18 @@ func useAllocatedFixed(allocated bool) {
 
 func setTestFixed(specs []*cps.RegUseSpecT) {
 	for i, spec := range specs {
-		specs[i] = &cps.RegUseSpecT{PhaseOffset: spec.PhaseOffset, Class: spec.Class, Fixed: testFixedRegisters[i]}
+		specs[i] = &cps.RegUseSpecT{PhaseOffset: spec.PhaseOffset, Class: spec.Class,
+			Fixed: testFixedRegisters[i]}
 	}
 }
 
 // Without 'loops' blocks can only go to later blocks.
-func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*regBlockT {
+func randomTestBlocks(
+	random *rand.Rand,
+	size int,
+	maxLive int,
+	loops bool,
+) []*regBlockT {
 	count := 1 + random.Intn(size)
 	next := make([][]int, count)
 	for i := range count {
@@ -421,7 +439,8 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 		vars.Add(parameters[i]...)
 		pick := func(n int) []*cps.VariableT {
 			members := vars.Members()
-			slices.SortFunc(members, func(x, y *cps.VariableT) int { return x.Id - y.Id })
+			slices.SortFunc(members,
+				func(x, y *cps.VariableT) int { return x.Id - y.Id })
 			result := []*cps.VariableT{}
 			for range n {
 				if 0 < len(members) {
@@ -441,7 +460,8 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 				vars.Add(outputs...)
 				continue
 			}
-			block.addTestCall(pick(random.Intn(3)), -random.Intn(2), outputs, -random.Intn(2))
+			block.addTestCall(pick(random.Intn(3)), -random.Intn(2), outputs,
+				-random.Intn(2))
 			if random.Intn(4) == 0 {
 				// A procedure call.
 				setTestFixed(block.inputSpecs[block.callCount-1])
@@ -465,7 +485,8 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 		if len(next[i]) == 1 {
 			j := next[i][0]
 			members := available[i].Members()
-			slices.SortFunc(members, func(x, y *cps.VariableT) int { return x.Id - y.Id })
+			slices.SortFunc(members,
+				func(x, y *cps.VariableT) int { return x.Id - y.Id })
 			arguments := []*cps.VariableT{}
 			for range parameters[j] {
 				arguments = append(arguments, members[random.Intn(len(members))])
@@ -485,14 +506,16 @@ func randomTestBlocks(random *rand.Rand, size int, maxLive int, loops bool) []*r
 func TestMergeDeterministic(t *testing.T) {
 	describe := func(seed int) string {
 		setTestRegisters(5 + seed%4)
-		blocks := randomTestBlocks(rand.New(rand.NewSource(int64(seed))), 10, 5, seed%2 == 0)
+		blocks := randomTestBlocks(rand.New(rand.NewSource(int64(seed))), 10, 5,
+			seed%2 == 0)
 		firstLink := nextLinkIdx
 		result := ""
 		alloc := allocateTestBlocks(blocks)
 		for _, chain := range alloc.sortedChains() {
 			result += fmt.Sprintf("%s:", chain.Register)
 			for _, link := range chain.links {
-				result += fmt.Sprintf(" %d%v", link.id-firstLink, link.liveRange.intervals)
+				result += fmt.Sprintf(" %d%v", link.id-firstLink,
+					link.liveRange.intervals)
 			}
 			result += "\n"
 		}
@@ -582,8 +605,11 @@ func simulate(
 			for j, spec := range block.inputSpecs[i] {
 				if spec != nil && spec.Fixed != nil && !isJump {
 					vart := call.Inputs[j].(*cps.ReferenceNodeT).Variable
-					if locations[RegLocationT{Register: spec.Fixed}] != values[vart] {
-						t.Fatalf("%s_%d is not in its fixed register", vart.Name, vart.Id)
+					if locations[RegLocationT{Register: spec.Fixed}] !=
+						values[vart] {
+
+						t.Fatalf("%s_%d is not in its fixed register", vart.Name,
+							vart.Id)
 					}
 				}
 			}
@@ -597,7 +623,9 @@ func simulate(
 			arguments = []int{}
 			for _, phase := range []int{cps.EarlyRegUse, cps.LateRegUse} {
 				for j, spec := range block.inputSpecs[i] {
-					if spec != nil && spec.PhaseOffset == phase && spec.Fixed == nil {
+					if spec != nil && spec.PhaseOffset == phase &&
+						spec.Fixed == nil {
+
 						if isJump {
 							// These may not be in registers.
 							vart := call.Inputs[j].(*cps.ReferenceNodeT).Variable
@@ -611,7 +639,8 @@ func simulate(
 					if spec.PhaseOffset != phase {
 						continue
 					} else if len(jumpArguments) != 0 {
-						values[call.Outputs[j]] = jumpArguments[j] // moved by the jump
+						// moved by the jump
+						values[call.Outputs[j]] = jumpArguments[j]
 					} else if spec.Fixed != nil {
 						locations[RegLocationT{Register: spec.Fixed}] = nextValue
 						values[call.Outputs[j]] = nextValue
@@ -643,7 +672,8 @@ func checkLinks(t *testing.T, alloc *allocatorT) {
 			for i := interval.start; i < interval.end; i++ {
 				point := pointT{link.variable, i}
 				if points.Contains(point) {
-					t.Fatalf("parallel links for %s_%d at %d", link.variable.Name, link.variable.Id, i)
+					t.Fatalf("parallel links for %s_%d at %d", link.variable.Name,
+						link.variable.Id, i)
 				}
 				points.Add(point)
 			}

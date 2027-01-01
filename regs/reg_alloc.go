@@ -284,7 +284,8 @@ var PrintRegisterLinks = false
 
 func (alloc *allocatorT) printLinks(blocks []*regBlockT) {
 	for _, block := range blocks {
-		fmt.Printf("block %s_%d [%d, %d)\n", block.Start.Name, block.Start.Id, block.startIndex, block.endIndex)
+		fmt.Printf("block %s_%d [%d, %d)\n", block.Start.Name, block.Start.Id,
+			block.startIndex, block.endIndex)
 	}
 	// Sort the variables to get deterministic behavior.
 	for _, vart := range sortedVars(maps.Keys(alloc.allVars)) {
@@ -434,13 +435,15 @@ func (block *regBlockT) Initialize(start *cps.CallNodeT, end *cps.CallNodeT) {
 
 		if outputs != nil {
 			if len(outputs) != len(call.Outputs) {
-				panic(fmt.Sprintf("Primop %s returned %d output registers but has %d outputs.",
+				panic(fmt.Sprintf(
+					"Primop %s returned %d output registers but has %d outputs.",
 					call.Primop.Name(), len(outputs), len(call.Outputs)))
 			}
 		}
 		if inputs != nil {
 			if len(inputs) != len(call.Inputs) {
-				panic(fmt.Sprintf("Primop %s returned %d input registers but has %d inputs.",
+				panic(fmt.Sprintf(
+					"Primop %s returned %d input registers but has %d inputs.",
 					call.Primop.Name(), len(inputs), len(call.Inputs)))
 			}
 		}
@@ -529,7 +532,8 @@ func AllocateRegisters(
 		Frames: map[*cps.CallNodeT]*RegFrameT{},
 	}
 	for _, proc := range procs {
-		allocator := &allocatorT{allVars: util.NewSet[*cps.VariableT](), counts: counts}
+		allocator := &allocatorT{allVars: util.NewSet[*cps.VariableT](),
+			counts: counts}
 		moves, regFrame := allocator.allocate(proc, classes)
 		maps.Copy(result.Moves, moves)
 		result.Frames[proc] = regFrame
@@ -558,8 +562,9 @@ func (alloc *allocatorT) allocate(
 		for vart := range blocks[0].liveIn {
 			cps.Push(&freeVars, vart.String())
 		}
-		panic(fmt.Sprintf("procedure %s_%d has missing register spec or free variables %s, which are not supported yet",
-			proc.Name, proc.Id, freeVars))
+		panic(
+			fmt.Sprintf("procedure %s_%d has missing register spec or free variables %s, which are not supported yet",
+				proc.Name, proc.Id, freeVars))
 	}
 
 	if PrintRegisterLinks {
@@ -579,12 +584,15 @@ func (alloc *allocatorT) allocate(
 func (alloc *allocatorT) markInMemory() {
 	for link := range alloc.unchainedLinks {
 		vart := link.variable
-		if link.source == nil && regAlloc(vart).constant == nil && !regAlloc(vart).inMemory {
+		if link.source == nil && regAlloc(vart).constant == nil &&
+			!regAlloc(vart).inMemory {
+
 			regAlloc(vart).inMemory = true
 			cps.Push(&alloc.inMemory, vart)
 		}
 	}
-	slices.SortFunc(alloc.inMemory, func(x, y *cps.VariableT) int { return x.Id - y.Id })
+	slices.SortFunc(alloc.inMemory,
+		func(x, y *cps.VariableT) int { return x.Id - y.Id })
 }
 
 // Returns the blocks reachable from 'start' in reverse postorder.
@@ -666,14 +674,16 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 
 			liveLink := block.liveLinks[vart]
 			if spec.Fixed == nil && regAlloc(vart).constant == nil {
-				regAlloc(vart).definition = alloc.addAnchorLink(block, vart, start, end, spec.Class, liveLink)
+				regAlloc(vart).definition = alloc.addAnchorLink(block, vart, start,
+					end, spec.Class, liveLink)
 			} else if liveLink != nil {
 				// A source link, not an anchor, as this does not have to be in
 				// a register.  A constant can be loaded when it is needed and
 				// a value in a fixed register is moved out of it.
 				link := alloc.makeBlockLink(block, vart)
 				link.liveRange.add(intervalT{start, end})
-				link.source = &RegLocationT{Register: spec.Fixed, Constant: regAlloc(vart).constant}
+				link.source = &RegLocationT{Register: spec.Fixed,
+					Constant: regAlloc(vart).constant}
 				if spec.Fixed != nil {
 					alloc.addPreference(block, liveLink.link, spec.Fixed)
 				}
@@ -699,7 +709,8 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 				cps.Push(&fixedRegisters, spec.Fixed)
 				if block.liveLinks[vart] == nil {
 					link := alloc.makeBlockLink(block, vart)
-					block.liveLinks[vart] = &liveLinkT{endIndex: lateIndex, link: link}
+					block.liveLinks[vart] = &liveLinkT{endIndex: lateIndex,
+						link: link}
 				}
 				alloc.addPreference(block, block.liveLinks[vart].link, spec.Fixed)
 			}
@@ -713,7 +724,8 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 			if liveLink != nil && end != lateIndex+1 {
 				liveLink.link.followsAnchor = true
 			}
-			link := alloc.addAnchorLink(block, vart, start, end, input.class, liveLink)
+			link := alloc.addAnchorLink(block, vart, start, end, input.class,
+				liveLink)
 			anchors[vart] = link
 			for _, index := range input.argIndexes {
 				addUse(vart, call.Inputs[index], link)
@@ -741,7 +753,8 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 	// Each has its own link, so the order does not matter.
 	for _, liveLink := range block.liveLinks {
 		if block.startIndex < liveLink.endIndex {
-			liveLink.link.liveRange.add(intervalT{block.startIndex, liveLink.endIndex})
+			liveLink.link.liveRange.add(intervalT{block.startIndex,
+				liveLink.endIndex})
 		} else {
 			// The variable is used early in the first call, so the block starts
 			// with that use's anchor.
@@ -763,7 +776,10 @@ func (alloc *allocatorT) makeLink(vart *cps.VariableT, count uint64) *linkT {
 }
 
 // A link for a variable in 'block'.
-func (alloc *allocatorT) makeBlockLink(block *regBlockT, vart *cps.VariableT) *linkT {
+func (alloc *allocatorT) makeBlockLink(
+	block *regBlockT,
+	vart *cps.VariableT,
+) *linkT {
 	return alloc.makeLink(vart, block.Count)
 }
 
@@ -811,15 +827,20 @@ func (alloc *allocatorT) connectJump(block *regBlockT) {
 		output := block.Next[0].outputLink(i)
 		if argument != nil && output != nil {
 			end := block.endLinks[argument]
-			if regAlloc(argument).constant == nil && block.Next[0].liveIn.Contains(argument) {
+			if regAlloc(argument).constant == nil &&
+				block.Next[0].liveIn.Contains(argument) {
+
 				cps.Push(&end.splits, output)
 			} else {
 				joinLinks(end, output)
 				// The output's value may come only from constants, which are not in
 				// chains.  Searches from constants have the lowest priority, so
 				// this has a search of its own.
-				if regAlloc(argument).constant != nil && alloc.rootLinkClass(end) == nil {
-					alloc.addRootLink(end, alloc.rootLinkClass(regAlloc(argument).definition))
+				if regAlloc(argument).constant != nil &&
+					alloc.rootLinkClass(end) == nil {
+
+					alloc.addRootLink(end,
+						alloc.rootLinkClass(regAlloc(argument).definition))
 				}
 			}
 		}
@@ -857,7 +878,8 @@ func findJumpArgs(jump *cps.CallNodeT, specs []*cps.RegUseSpecT) []*cps.Variable
 }
 
 func sortedVars(vars iter.Seq[*cps.VariableT]) []*cps.VariableT {
-	return slices.SortedFunc(vars, func(x, y *cps.VariableT) int { return x.Id - y.Id })
+	return slices.SortedFunc(vars,
+		func(x, y *cps.VariableT) int { return x.Id - y.Id })
 }
 
 // The specs for inputs that get anchors, which are those that are not in
@@ -898,7 +920,8 @@ func getInputs(call *cps.CallNodeT, specs []*cps.RegUseSpecT) []*callInputT {
 			return input.variable == vart
 		})
 		if index < 0 {
-			cps.Push(&result, &callInputT{vart, spec.Class, spec.PhaseOffset, []int{i}})
+			cps.Push(&result,
+				&callInputT{vart, spec.Class, spec.PhaseOffset, []int{i}})
 		} else {
 			callInput := result[index]
 			callInput.phaseOffset = max(callInput.phaseOffset, spec.PhaseOffset)
@@ -980,8 +1003,11 @@ func checkFixedRegisters(block *regBlockT, i int, clobbered []cps.RegisterT) {
 			panic(fmt.Sprintf("call %s has an early fixed output in %s",
 				cps.CallString(call), spec.Fixed))
 		}
-		if !(i == 0 && len(block.Previous) == 0) && !slices.Contains(clobbered, spec.Fixed) {
-			panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed output",
+		if !(i == 0 && len(block.Previous) == 0) &&
+			!slices.Contains(clobbered, spec.Fixed) {
+
+			panic(fmt.Sprintf(
+				"call %s does not clobber %s, the register of a fixed output",
 				cps.CallString(call), spec.Fixed))
 		}
 	}
@@ -997,18 +1023,23 @@ func checkFixedRegisters(block *regBlockT, i int, clobbered []cps.RegisterT) {
 			continue
 		}
 		if spec.Fixed == nil {
-			panic(fmt.Sprintf("call %s has both fixed and non-fixed inputs", cps.CallString(call)))
+			panic(fmt.Sprintf("call %s has both fixed and non-fixed inputs",
+				cps.CallString(call)))
 		}
 		if !(call == block.End && len(block.Next) == 0) &&
 			!slices.Contains(clobbered, spec.Fixed) {
-			panic(fmt.Sprintf("call %s does not clobber %s, the register of a fixed input",
+			panic(fmt.Sprintf(
+				"call %s does not clobber %s, the register of a fixed input",
 				cps.CallString(call), spec.Fixed))
 		}
 	}
 }
 
 // The registers in the class that are not clobbered anywhere in 'live'.
-func (alloc *allocatorT) allowedRegisters(live *liveRangeT, class *cps.RegisterClassT) cps.RegisterSetT {
+func (alloc *allocatorT) allowedRegisters(
+	live *liveRangeT,
+	class *cps.RegisterClassT,
+) cps.RegisterSetT {
 	allowed := class.NewRegisterSet()
 	for point, registers := range alloc.clobbers {
 		if live.intervalConflicts(intervalT{point, point + 1}) {
@@ -1032,14 +1063,23 @@ type preferenceT struct {
 	weight   uint64
 }
 
-func (alloc *allocatorT) addPreference(block *regBlockT, link *linkT, register cps.RegisterT) {
+func (alloc *allocatorT) addPreference(
+	block *regBlockT,
+	link *linkT,
+	register cps.RegisterT,
+) {
 	cps.Push(&alloc.preferences, preferenceT{link, register, block.Count})
 }
 
 // Connect a link that ends at 'end' to the one below it.  If the one below
 // would have no program points, 'link' takes its place.  Two anchors may
 // then be connected, with an empty path between their chains.
-func (alloc *allocatorT) connectBelow(block *regBlockT, link *linkT, end int, liveLink *liveLinkT) {
+func (alloc *allocatorT) connectBelow(
+	block *regBlockT,
+	link *linkT,
+	end int,
+	liveLink *liveLinkT,
+) {
 	below := liveLink.link
 	if liveLink.endIndex != end {
 		below.liveRange.add(intervalT{end, liveLink.endIndex})

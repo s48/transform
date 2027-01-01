@@ -51,7 +51,10 @@ func (loop *regLoopT) link(vart *cps.VariableT) *linkT {
 
 // Calls the procedures with every variable that is referenced or bound in
 // the block and is in a register, in execution order.
-func (block *regBlockT) walkVars(reference func(*cps.VariableT), bind func(*cps.VariableT)) {
+func (block *regBlockT) walkVars(
+	reference func(*cps.VariableT),
+	bind func(*cps.VariableT),
+) {
 	for i, call := range block.calls {
 		for _, input := range getInputs(call, block.inputSpecs[i]) {
 			reference(input.variable)
@@ -193,7 +196,9 @@ const maxEstimateDepth = 15
 // block, up to one that does not have exactly one next block, or that is
 // at a different depth.  'blocks' must have their loops found.
 func estimateCounts(blocks []*regBlockT) {
-	if !slices.ContainsFunc(blocks, func(block *regBlockT) bool { return !block.HasCount }) {
+	if !slices.ContainsFunc(blocks,
+		func(block *regBlockT) bool { return !block.HasCount }) {
+
 		return
 	}
 	for _, block := range blocks {
@@ -203,13 +208,17 @@ func estimateCounts(blocks []*regBlockT) {
 		}
 	}
 	for _, block := range blocks {
-		if len(block.Next) < 2 || !slices.ContainsFunc(block.Next, func(next *regBlockT) bool {
-			return entersLoop(next, block.LoopDepth)
-		}) {
+		if len(block.Next) < 2 ||
+			!slices.ContainsFunc(block.Next, func(next *regBlockT) bool {
+				return entersLoop(next, block.LoopDepth)
+			}) {
+
 			continue
 		}
 		for _, next := range block.Next {
-			if next.LoopDepth != block.LoopDepth || entersLoop(next, block.LoopDepth) {
+			if next.LoopDepth != block.LoopDepth ||
+				entersLoop(next, block.LoopDepth) {
+
 				continue
 			}
 			for skip := next; ; skip = skip.Next[0] {
@@ -263,6 +272,7 @@ func findRegLoops(blocks []*regBlockT, headers []*regBlockT) []*regLoopT {
 				func(vart *cps.VariableT) { loop.referenced.Add(vart) })
 		}
 	}
-	slices.SortStableFunc(result, func(x, y *regLoopT) int { return x.loopDepth - y.loopDepth })
+	slices.SortStableFunc(result,
+		func(x, y *regLoopT) int { return x.loopDepth - y.loopDepth })
 	return result
 }

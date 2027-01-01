@@ -261,7 +261,8 @@ func (induction *inductionT) findAndReduceLinear(proc *CallNodeT) bool {
 			if !linear.coefficient.isZero() && induction.hasNonlinearUse(value) {
 				a, b, isSelfStepped := induction.stepInputs(call)
 				if isSelfStepped || value.Type == induction.variable.Type {
-					induction.reduce(induction.loop, call, linear.coefficient, a, b, isSelfStepped)
+					induction.reduce(induction.loop, call, linear.coefficient, a,
+						b, isSelfStepped)
 					return true
 				}
 			}
@@ -404,7 +405,11 @@ func (induction *inductionT) evaluate(call *CallNodeT) *linearT {
 // the loop, which becomes the factor in the coefficient.  A coefficient
 // has only one factor, so a second multiplication, as in i*m*n, isn't
 // linear.  Returns nil if it isn't linear.
-func (induction *inductionT) timesFactor(call *CallNodeT, x *linearT, y *linearT) *linearT {
+func (induction *inductionT) timesFactor(
+	call *CallNodeT,
+	x *linearT,
+	y *linearT,
+) *linearT {
 	coefficient, factorIndex := x.coefficient, 1
 	if coefficient.isZero() {
 		coefficient, factorIndex = y.coefficient, 0
@@ -524,7 +529,8 @@ func (induction *inductionT) reduce(
 	}
 	for _, entry := range loop.Entries {
 		start := entry.End.Inputs[inductionIndex+1]
-		addJumpInput(entry.End, MakeReferenceNode(induction.copyChain(chain, start, entry.End)))
+		addJumpInput(entry.End,
+			MakeReferenceNode(induction.copyChain(chain, start, entry.End)))
 	}
 	stepper := target.Primop
 	var bType types.Type

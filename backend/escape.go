@@ -262,7 +262,10 @@ func (graph *EscapeGraphT) doGroup(group []*cps.CallNodeT) {
 
 // A new location called 'name', at 'binder', the call that binds or
 // makes it, if any.
-func (graph *EscapeGraphT) newLocation(name string, binder *cps.CallNodeT) *LocationT {
+func (graph *EscapeGraphT) newLocation(
+	name string,
+	binder *cps.CallNodeT,
+) *LocationT {
 	loc := &LocationT{name: name, result: -1}
 	if binder != nil {
 		loc.proc = cps.EnclosingProc(binder)
@@ -302,7 +305,8 @@ func (graph *EscapeGraphT) Object(call *cps.CallNodeT) *LocationT {
 func (graph *EscapeGraphT) result(proc *cps.CallNodeT, i int) *LocationT {
 	results := graph.results[proc]
 	for len(results) <= i {
-		loc := graph.newLocation(fmt.Sprintf("result %d of %s_%d", len(results), proc.Name, proc.Id), proc)
+		loc := graph.newLocation(fmt.Sprintf("result %d of %s_%d", len(results),
+			proc.Name, proc.Id), proc)
 		loc.result = len(results)
 		results = append(results, loc)
 	}
@@ -386,9 +390,15 @@ func (graph *EscapeGraphT) StoredInto(call *cps.CallNodeT) *LocationT {
 
 // Adds an edge from 'source' to 'loc', with 'derefs' dereferences, if both
 // are there.  For an edge to the heap, 'why' says why, for debugging.
-func (graph *EscapeGraphT) AddEdge(loc *LocationT, source *LocationT, derefs int, why string) {
+func (graph *EscapeGraphT) AddEdge(
+	loc *LocationT,
+	source *LocationT,
+	derefs int,
+	why string,
+) {
 	if loc != nil && source != nil {
-		loc.edges = append(loc.edges, edgeT{source: source, derefs: derefs, why: why})
+		loc.edges = append(loc.edges,
+			edgeT{source: source, derefs: derefs, why: why})
 	}
 }
 
@@ -401,7 +411,8 @@ func (graph *EscapeGraphT) Escapes(call *cps.CallNodeT, i int, why string) {
 // anywhere.
 func (graph *EscapeGraphT) ContentsEscape(call *cps.CallNodeT) {
 	for i := range call.Inputs {
-		graph.AddEdge(graph.heap, graph.Input(call, i), 1, "its contents used by "+call.Primop.Name())
+		graph.AddEdge(graph.heap, graph.Input(call, i), 1,
+			"its contents used by "+call.Primop.Name())
 	}
 }
 
@@ -427,7 +438,8 @@ func (graph *EscapeGraphT) Stored(call *cps.CallNodeT, i int) {
 // results to the call's outputs.  Otherwise the arguments go where the
 // leaks of the procedure's parameters say, if it is known.
 func (graph *EscapeGraphT) AddCallEdges(call *cps.CallNodeT) {
-	graph.AddEdge(graph.heap, graph.Input(call, call.CalledArg()), 1, "its closure called")
+	graph.AddEdge(graph.heap, graph.Input(call, call.CalledArg()), 1,
+		"its closure called")
 	calleeVar := call.InputVariable(call.CalledArg())
 	callee := graph.procs[calleeVar]
 	start := call.ArgumentStart()
@@ -437,9 +449,11 @@ func (graph *EscapeGraphT) AddCallEdges(call *cps.CallNodeT) {
 			// parameters start at output 1.
 			param := i - start + 1
 			if len(callee.Outputs) <= param {
-				graph.AddEdge(graph.heap, graph.Input(call, i), 0, "passed to a procedure")
+				graph.AddEdge(graph.heap, graph.Input(call, i),
+					0, "passed to a procedure")
 			} else {
-				graph.AddEdge(graph.Variable(callee.Outputs[param]), graph.Input(call, i), 0, "")
+				graph.AddEdge(graph.Variable(callee.Outputs[param]),
+					graph.Input(call, i), 0, "")
 			}
 		}
 		for i, output := range call.Outputs {
@@ -458,12 +472,14 @@ func (graph *EscapeGraphT) AddCallEdges(call *cps.CallNodeT) {
 		source := graph.Input(call, i)
 		param := i - start
 		if !known || len(leaks) <= param {
-			graph.AddEdge(graph.heap, source, 0, "passed to a procedure that isn't known")
+			graph.AddEdge(graph.heap, source,
+				0, "passed to a procedure that isn't known")
 			continue
 		}
 		leak := leaks[param]
 		if leak.Heap != NoLeak {
-			graph.AddEdge(graph.heap, source, leak.Heap, "passed to a parameter that escapes")
+			graph.AddEdge(graph.heap, source, leak.Heap,
+				"passed to a parameter that escapes")
 		}
 		for j, derefs := range leak.Results {
 			if derefs != NoLeak && j < len(call.Outputs) {
@@ -593,7 +609,9 @@ func loopDepth(call *cps.CallNodeT) int {
 	depth := 0
 	for call.CallType != cps.ProcLambda {
 		call = call.Parent()
-		if call.CallType == cps.JumpLambda && call.Parent().Primop.Name() == "letrec" {
+		if call.CallType == cps.JumpLambda &&
+			call.Parent().Primop.Name() == "letrec" {
+
 			depth += 1
 		}
 	}
@@ -671,7 +689,8 @@ func (graph *EscapeGraphT) printProc(name string, proc *cps.CallNodeT) {
 	fmt.Printf("%s escapes:\n", name)
 	for i, param := range proc.Outputs[1:] {
 		if mayHoldAddress(param.Type) {
-			fmt.Printf("  parameter %s: %s\n", param.Name, leaksString(graph.leaks[proc][i]))
+			fmt.Printf("  parameter %s: %s\n", param.Name,
+				leaksString(graph.leaks[proc][i]))
 		}
 	}
 	for _, loc := range graph.objects {
@@ -680,7 +699,8 @@ func (graph *EscapeGraphT) printProc(name string, proc *cps.CallNodeT) {
 			if loc.escapes {
 				where = "escapes, " + loc.reason
 			}
-			fmt.Printf("  %s %s: %s\n", loc.name, cps.TheFileSet.Position(loc.object.Source()), where)
+			fmt.Printf("  %s %s: %s\n", loc.name,
+				cps.TheFileSet.Position(loc.object.Source()), where)
 		}
 	}
 }
@@ -689,11 +709,13 @@ func (graph *EscapeGraphT) printProc(name string, proc *cps.CallNodeT) {
 func leaksString(leaks ParamLeaksT) string {
 	parts := []string{}
 	if leaks.Heap != NoLeak {
-		parts = append(parts, fmt.Sprintf("the heap with %d dereferences", leaks.Heap))
+		parts = append(parts,
+			fmt.Sprintf("the heap with %d dereferences", leaks.Heap))
 	}
 	for i, derefs := range leaks.Results {
 		if derefs != NoLeak {
-			parts = append(parts, fmt.Sprintf("result %d with %d dereferences", i, derefs))
+			parts = append(parts,
+				fmt.Sprintf("result %d with %d dereferences", i, derefs))
 		}
 	}
 	if len(parts) == 0 {

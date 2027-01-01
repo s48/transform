@@ -33,7 +33,8 @@ func TestConstantInRegister(t *testing.T) {
 	regMoves, frame := alloc.findMoves([]*regBlockT{block})
 	// It is loaded right after where it is bound, and stays in a register.
 	use := ReferenceRegister(c, block.End.Inputs[0])
-	expected := []RegMoveT{{RegLocationT{Constant: regAlloc(c).constant}, RegLocationT{Register: use}}}
+	expected := []RegMoveT{{RegLocationT{Constant: regAlloc(c).constant},
+		RegLocationT{Register: use}}}
 	moves := regMoves[block.calls[1]]
 	if len(regMoves) != 1 || moves == nil || !slices.Equal(moves.Before, expected) ||
 		frame.NumSlots != 0 {
@@ -53,7 +54,8 @@ func TestConstantLoaded(t *testing.T) {
 		t.Errorf("constant should not be loaded where it is bound")
 	}
 	use := ReferenceRegister(c, block.End.Inputs[0])
-	expected := []RegMoveT{{RegLocationT{Constant: regAlloc(c).constant}, RegLocationT{Register: use}}}
+	expected := []RegMoveT{{RegLocationT{Constant: regAlloc(c).constant},
+		RegLocationT{Register: use}}}
 	moves := regMoves[block.End]
 	if frame.NumSlots != 0 || len(regMoves) != 1 || moves == nil ||
 		!slices.Equal(moves.Before, expected) {
@@ -67,7 +69,8 @@ func TestConstantArguments(t *testing.T) {
 	setTestRegisters(3)
 	vars := testVars("c d p x")
 	c, d, p, x := vars[0], vars[1], vars[2], vars[3]
-	blocks := []*regBlockT{makeRegBlock(), makeRegBlock(), makeRegBlock(), makeRegBlock()}
+	blocks := []*regBlockT{makeRegBlock(), makeRegBlock(), makeRegBlock(),
+		makeRegBlock()}
 	blocks[0].addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x}, cps.LateRegUse)
 	blocks[1].addTestConstant(c)
 	blocks[1].addTestCall([]*cps.VariableT{c}, cps.EarlyRegUse, nil, cps.LateRegUse)
@@ -84,13 +87,17 @@ func TestConstantArguments(t *testing.T) {
 	checkAllocation(t, alloc)
 	regMoves, frame := alloc.findMoves(blocks)
 	// The constants are loaded directly into p's register at the jumps.
-	pRegister := RegLocationT{Register: ReferenceRegister(p, blocks[3].End.Inputs[0])}
+	pRegister := RegLocationT{Register: ReferenceRegister(p,
+		blocks[3].End.Inputs[0])}
 	for i, constant := range []*cps.VariableT{c, d} {
 		jump := blocks[i+1].End
-		expected := []RegMoveT{{RegLocationT{Constant: regAlloc(constant).constant}, pRegister}}
+		expected := []RegMoveT{{RegLocationT{Constant: regAlloc(constant).constant},
+			pRegister}}
 		moves := regMoves[jump]
 		// Either before the jump or as part of it.
-		if moves == nil || !slices.Equal(slices.Concat(moves.Before, moves.At), expected) {
+		if moves == nil ||
+			!slices.Equal(slices.Concat(moves.Before, moves.At), expected) {
+
 			t.Errorf("wrong moves for %s", constant.Name)
 		}
 	}

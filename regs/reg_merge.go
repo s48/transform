@@ -142,8 +142,11 @@ func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, detached bool) 
 			detached: detached,
 		}
 		cps.Push(&link.searches, search)
-	} else if !detached && parent == nil && search.chain != nil && link.chain.root() != search.chain {
-		leaf = &searchLinkT{link: link, direct: true, priority: priorityT{empty: true}}
+	} else if !detached && parent == nil && search.chain != nil &&
+		link.chain.root() != search.chain {
+
+		leaf = &searchLinkT{link: link, direct: true,
+			priority: priorityT{empty: true}}
 	} else {
 		return // below a leaf, so extend() finds it
 	}
@@ -154,10 +157,16 @@ func (search *searchT) addLeaf(link *linkT, parent *searchLinkT, detached bool) 
 // The leaves of a search, as a heap with the shortest first.
 type leafHeapT []*searchLinkT
 
-func (leaves leafHeapT) Len() int           { return len(leaves) }
-func (leaves leafHeapT) Less(i, j int) bool { return leaves[i].priority.less(leaves[j].priority) }
-func (leaves leafHeapT) Swap(i, j int)      { leaves[i], leaves[j] = leaves[j], leaves[i] }
-func (leaves *leafHeapT) Push(leaf any)     { *leaves = append(*leaves, leaf.(*searchLinkT)) }
+func (leaves leafHeapT) Len() int { return len(leaves) }
+func (leaves leafHeapT) Less(i, j int) bool {
+	return leaves[i].priority.less(leaves[j].priority)
+}
+func (leaves leafHeapT) Swap(i, j int) {
+	leaves[i], leaves[j] = leaves[j], leaves[i]
+}
+func (leaves *leafHeapT) Push(leaf any) {
+	*leaves = append(*leaves, leaf.(*searchLinkT))
+}
 func (leaves *leafHeapT) Pop() any {
 	old := *leaves
 	leaf := old[len(old)-1]
@@ -312,7 +321,10 @@ func (alloc *allocatorT) addToPoints(chain *chainT, live *liveRangeT) {
 }
 
 // All chains of the given class that are live anywhere in 'live'.
-func (alloc *allocatorT) liveChains(live *liveRangeT, class *cps.RegisterClassT) util.SetT[*chainT] {
+func (alloc *allocatorT) liveChains(
+	live *liveRangeT,
+	class *cps.RegisterClassT,
+) util.SetT[*chainT] {
 	result := util.NewSet[*chainT]()
 	for _, interval := range live.intervals {
 		for i := interval.start; i < interval.end; i++ {
@@ -423,7 +435,9 @@ func (alloc *allocatorT) spill(link *linkT) {
 	alloc.removeFromSearches([]*linkT{link})
 	for _, start := range link.starts {
 		if start.chain == nil && !start.spilled &&
-			!slices.ContainsFunc(start.ends, func(end *linkT) bool { return !end.spilled }) {
+			!slices.ContainsFunc(start.ends,
+				func(end *linkT) bool { return !end.spilled }) {
+
 			alloc.spill(start)
 		}
 	}
@@ -711,11 +725,15 @@ func (alloc *allocatorT) colorChains(class *cps.RegisterClassT) {
 // links' counts, which is the number of times that the move would be
 // executed, as either both links are in the same block or the move is
 // done on the way from one block to the other.
-func (chain *chainT) addConnectionPreferences(preferences map[*chainT]map[cps.RegisterT]uint64) {
+func (chain *chainT) addConnectionPreferences(
+	preferences map[*chainT]map[cps.RegisterT]uint64,
+) {
 	for _, link := range chain.links {
 		for _, other := range slices.Concat(link.starts, link.ends) {
 			otherChain := other.chain.root()
-			if otherChain == nil || otherChain == chain || otherChain.Register == nil {
+			if otherChain == nil || otherChain == chain ||
+				otherChain.Register == nil {
+
 				continue
 			}
 			if preferences[chain] == nil {
@@ -728,7 +746,9 @@ func (chain *chainT) addConnectionPreferences(preferences map[*chainT]map[cps.Re
 
 // For each chain, the weight of each register that it would prefer.  The
 // weights for links in the same chain and register are added together.
-func (alloc *allocatorT) chainPreferences(class *cps.RegisterClassT) map[*chainT]map[cps.RegisterT]uint64 {
+func (alloc *allocatorT) chainPreferences(
+	class *cps.RegisterClassT,
+) map[*chainT]map[cps.RegisterT]uint64 {
 	result := map[*chainT]map[cps.RegisterT]uint64{}
 	for _, preference := range alloc.preferences {
 		chain := preference.link.chain.root()
@@ -771,7 +791,9 @@ func chooseRegister(
 			continue
 		}
 		// Ties go to the lowest-numbered register, for determinism.
-		if bestWeight < weight || (weight == bestWeight && index < class.RegisterIndex[best]) {
+		if bestWeight < weight ||
+			(weight == bestWeight && index < class.RegisterIndex[best]) {
+
 			best = register
 			bestWeight = weight
 		}

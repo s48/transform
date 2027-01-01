@@ -71,9 +71,11 @@ func (scanner *nilScannerT) inspect(node ast.Node) bool {
 	scanner.stack = append(scanner.stack, node)
 	switch x := node.(type) {
 	case *ast.FuncDecl:
-		scanner.signatures = append(scanner.signatures, info.Defs[x.Name].Type().(*types.Signature))
+		scanner.signatures = append(scanner.signatures,
+			info.Defs[x.Name].Type().(*types.Signature))
 	case *ast.FuncLit:
-		scanner.signatures = append(scanner.signatures, info.Types[x].Type.(*types.Signature))
+		scanner.signatures = append(scanner.signatures,
+			info.Types[x].Type.(*types.Signature))
 	case *ast.BinaryExpr:
 		if x.Op == token.EQL || x.Op == token.NEQ {
 			scanner.setType(x.X, scanner.exprType(x.Y))
@@ -224,13 +226,18 @@ func cpsNil(ident *ast.Ident, env *envT, calls *CallsT) valueT {
 	if IsErrorType(typ) {
 		return makeExprTypeCall("defaultValue", ident.Pos(), typ, env, calls)[0]
 	}
-	panic("nil of type " + typ.String() + " is not supported at " + source(ident.Pos()))
+	panic("nil of type " + typ.String() + " is not supported at " +
+		source(ident.Pos()))
 }
 
 // x == nil or x != nil, for a slice x, compares the slice's data
 // pointer, slicePointer(x, 0), with nil.  slicePointer takes all of the
 // slice's parts.
-func cpsSliceNilComparison(x *ast.BinaryExpr, env *envT, calls *CallsT) ([]valueT, bool) {
+func cpsSliceNilComparison(
+	x *ast.BinaryExpr,
+	env *envT,
+	calls *CallsT,
+) ([]valueT, bool) {
 	if x.Op != token.EQL && x.Op != token.NEQ {
 		return nil, false
 	}

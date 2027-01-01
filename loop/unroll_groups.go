@@ -118,7 +118,8 @@ func (loop *loopBlockT) unrollInGroups(
 		}
 		for _, ref := range entries {
 			jump := ref.Parent()
-			first := test.literalFirst(jump.Inputs[test.paramIndex+1], firstSteps, factor-1)
+			first := test.literalFirst(jump.Inputs[test.paramIndex+1], firstSteps,
+				factor-1)
 			if first != nil {
 				enterGroups(test, jump, groupVar, first, test.limit(), nil)
 			} else {
@@ -170,10 +171,12 @@ func (loop *loopBlockT) limitBefore(test *loopTestT, count int) NodeT {
 	}
 	increment := loop.BackEdges[0].End.InputVariable(test.paramIndex + 1).Binder
 	c, _ := literalWord(increment.Inputs[1])
-	literal := MakeLiteral(constant.MakeInt64(-int64(count)*c), ValueType(increment.Inputs[1]))
+	literal := MakeLiteral(constant.MakeInt64(-int64(count)*c),
+		ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
 	output := MakeVariableLike(increment.Outputs[0])
-	limit := MakeCall(increment.Primop, []*VariableT{output}, CopyNodeTree(test.limit()), literal)
+	limit := MakeCall(increment.Primop, []*VariableT{output},
+		CopyNodeTree(test.limit()), literal)
 	limit.SetSource(increment.Source())
 	InsertCallParent(loop.Start.Parent(), limit)
 	return MakeReferenceNode(output)
@@ -200,7 +203,8 @@ func addGroupTest(
 	parent := original.Parent()
 	index := original.Index()
 	DetachNext(original)
-	groupTest := test.makeTest(original.Inputs[test.testedIndex], groupLimit, again, original)
+	groupTest := test.makeTest(original.Inputs[test.testedIndex], groupLimit, again,
+		original)
 	AttachNext(parent, groupTest, index)
 }
 
@@ -216,7 +220,8 @@ func (test *loopTestT) literalFirst(start NodeT, count int, groupSteps int) Node
 	if !isLiteral || !isInteger {
 		return nil
 	}
-	first := constant.BinaryOp(value, token.ADD, constant.MakeInt64(int64(count)*test.step))
+	first := constant.BinaryOp(value, token.ADD,
+		constant.MakeInt64(int64(count)*test.step))
 	// The nearest limit that is past 'first' is one more than it, or one
 	// less if the steps go down.
 	past := int64(1)
@@ -248,10 +253,12 @@ func enterGroups(
 ) {
 	toGroup := CopyNodeTree(jump).(*CallNodeT)
 	ReplaceInput(toGroup.Inputs[0], MakeReferenceNode(groupVar))
-	enter := test.makeTest(first, firstLimit, toGroup, CopyNodeTree(jump).(*CallNodeT))
+	enter := test.makeTest(first, firstLimit, toGroup,
+		CopyNodeTree(jump).(*CallNodeT))
 	_, isInteger := ValueType(test.limit()).(IntegerTypeT)
 	if isInteger && groupLimit != nil {
-		enter = test.makeTest(groupLimit, test.limit(), enter, CopyNodeTree(jump).(*CallNodeT))
+		enter = test.makeTest(groupLimit, test.limit(), enter,
+			CopyNodeTree(jump).(*CallNodeT))
 	}
 	ReplaceNext(jump, enter)
 }

@@ -188,7 +188,8 @@ func nextToken(reader *bufio.Reader) string {
 // The operator characters are there so that Go's operators can be
 // symbols.  A '-' followed by digits is a negative integer.
 func isSymbolConstituent(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(":_*&+-/%|^<>=!", r)
+	return unicode.IsLetter(r) || unicode.IsDigit(r) ||
+		strings.ContainsRune(":_*&+-/%|^<>=!", r)
 }
 
 /*

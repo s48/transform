@@ -122,7 +122,8 @@ func IsPackageProc(vart *VariableT) bool {
 	return IsPackageKind(vart, PackageFunction) || IsPackageKind(vart, PackageMethod)
 }
 
-// 'break' with a label means to jump to the statement after the labeled for/switch/select
+// 'break' with a label means to jump to the statement after the labeled
+// for/switch/select
 //    label foo:
 //    statement {
 //        break foo
@@ -151,7 +152,12 @@ func MakeEnv(frontEnd *FrontEndT) *envT {
 // The value of the constant 'value', of type 'typ'.  A constant of a
 // type with several parts, such as a string, is split into its parts by
 // the constantParts primop, which the back end provides.
-func (env *envT) constantValue(value constant.Value, typ types.Type, pos token.Pos, calls *CallsT) valueT {
+func (env *envT) constantValue(
+	value constant.Value,
+	typ types.Type,
+	pos token.Pos,
+	calls *CallsT,
+) valueT {
 	literal := MakeLiteral(value, typ)
 	if len(env.frontEnd.parts(typ)) == 1 {
 		return valueT{literal}
@@ -168,7 +174,8 @@ func (env *envT) bindZeroVar(ident *ast.Ident, calls *CallsT) {
 		if IsCellVariable(vart) {
 			valueVars := env.makePartVars(ident.Name, CellContentsType(vart))
 			calls.AddCall(defaultValue, valueVars, nil)
-			calls.BuildNoOutputCall("cellSet", append([]any{vart}, anyNodes(references(valueVars))...)...)
+			calls.BuildNoOutputCall("cellSet",
+				append([]any{vart}, anyNodes(references(valueVars))...)...)
 		} else {
 			calls.AddCall(defaultValue, []*VariableT{vart}, nil)
 		}
@@ -177,7 +184,11 @@ func (env *envT) bindZeroVar(ident *ast.Ident, calls *CallsT) {
 
 // New variables named 'name', one for each part of a value of type
 // 'typ', with the source position 'source', if any.
-func (env *envT) makePartVars(name string, typ types.Type, source ...token.Pos) []*VariableT {
+func (env *envT) makePartVars(
+	name string,
+	typ types.Type,
+	source ...token.Pos,
+) []*VariableT {
 	parts := env.frontEnd.parts(typ)
 	vars := make([]*VariableT, len(parts))
 	for i, part := range parts {
@@ -196,7 +207,8 @@ func (env *envT) partsTuple(tuple *types.Tuple) *types.Tuple {
 			split = true
 		}
 		for _, part := range parts {
-			vars = append(vars, types.NewVar(tuple.At(i).Pos(), tuple.At(i).Pkg(), tuple.At(i).Name(), part))
+			vars = append(vars, types.NewVar(tuple.At(i).Pos(), tuple.At(i).Pkg(),
+				tuple.At(i).Name(), part))
 		}
 	}
 	if !split {
@@ -261,11 +273,17 @@ func (env *envT) bindLocalVar(ident *ast.Ident) []*VariableT {
 
 // Bind a variable declared in the source to an initial value.  If
 // 'copyValue' is true an aggregate value is copied.
-func (env *envT) bindLocalVarToValue(ident *ast.Ident, value valueT, copyValue bool, calls *CallsT) {
+func (env *envT) bindLocalVarToValue(
+	ident *ast.Ident,
+	value valueT,
+	copyValue bool,
+	calls *CallsT,
+) {
 	vars := env.bindLocalVar(ident)
 	if len(vars) != len(value) {
 		// One cell holds all of the parts (see findAddressTaken).
-		calls.BuildNoOutputCall("cellSet", append([]any{vars[0]}, anyNodes(value)...)...)
+		calls.BuildNoOutputCall("cellSet",
+			append([]any{vars[0]}, anyNodes(value)...)...)
 		return
 	}
 	for i, vart := range vars {
@@ -282,7 +300,8 @@ func (env *envT) bindLocalVarToValue(ident *ast.Ident, value valueT, copyValue b
 }
 
 func (env *envT) addMakeCell(vart *VariableT) {
-	env.currentBlock.Top().AddFirst(MakeCall(LookupPrimop("makeCell"), []*VariableT{vart}))
+	env.currentBlock.Top().AddFirst(MakeCall(LookupPrimop("makeCell"),
+		[]*VariableT{vart}))
 }
 
 func (env *envT) lookupBinding(ident *ast.Ident) []*VariableT {
@@ -341,7 +360,8 @@ type valueT []NodeT
 // The node of 'value', which has one part.
 func (value valueT) single() NodeT {
 	if len(value) != 1 {
-		panic(fmt.Sprintf("a value with %d parts where one part is needed", len(value)))
+		panic(fmt.Sprintf("a value with %d parts where one part is needed",
+			len(value)))
 	}
 	return value[0]
 }

@@ -59,7 +59,10 @@ const ReadOnlyParamsFlag = "readOnlyParams"
 // ReadOnlyParamsFlag on the variables of 'procs', which are all of the
 // package's procedures.  A parameter that isn't a pointer counts as only
 // read.
-func FindReadOnly(procs []PackageProcT, pointers []*VariableT) util.SetT[*VariableT] {
+func FindReadOnly(
+	procs []PackageProcT,
+	pointers []*VariableT,
+) util.SetT[*VariableT] {
 	finder := &readOnlyFinderT{
 		procs:   map[*VariableT]*CallNodeT{},
 		seen:    util.NewSet[*VariableT](),
@@ -129,7 +132,10 @@ func (finder *readOnlyFinderT) flows(from *VariableT, to *VariableT) {
 
 // Follows 'pointer' through 'ref', one of its references: to another
 // variable, or to a use that may write its data, or to neither.
-func (finder *readOnlyFinderT) followReference(pointer *VariableT, ref *ReferenceNodeT) {
+func (finder *readOnlyFinderT) followReference(
+	pointer *VariableT,
+	ref *ReferenceNodeT,
+) {
 	call := ref.parent
 	i := ref.index
 	if call.IsProcCall() {
@@ -164,7 +170,11 @@ func (finder *readOnlyFinderT) followReference(pointer *VariableT, ref *Referenc
 // if that is a parameter of the procedure that 'call' is in, and calling
 // it might write the data that it points to.  Its index is before
 // ArgumentStart, so 'param' is then negative.
-func (finder *readOnlyFinderT) followArgument(pointer *VariableT, call *CallNodeT, i int) {
+func (finder *readOnlyFinderT) followArgument(
+	pointer *VariableT,
+	call *CallNodeT,
+	i int,
+) {
 	callee := call.InputVariable(call.CalledArg())
 	param := i - call.ArgumentStart()
 	if callee != nil && 0 <= param {

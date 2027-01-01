@@ -94,7 +94,8 @@ func (alloc *allocatorT) findMoves(blocks []*regBlockT) (RegMoveMapT, *RegFrameT
 	}
 	for _, link := range fixedUseLinks {
 		for _, use := range link.fixedUses {
-			finder.addMoves(use.call, true, RegMoveT{finder.location(link), RegLocationT{Register: use.register}})
+			finder.addMoves(use.call, true, RegMoveT{finder.location(link),
+				RegLocationT{Register: use.register}})
 		}
 	}
 	for _, block := range blocks {
@@ -110,7 +111,8 @@ func (alloc *allocatorT) findMoves(blocks []*regBlockT) (RegMoveMapT, *RegFrameT
 			}
 		}
 	}
-	slices.SortFunc(registers, func(x, y cps.RegisterT) int { return x.Number() - y.Number() })
+	slices.SortFunc(registers,
+		func(x, y cps.RegisterT) int { return x.Number() - y.Number() })
 	return finder.moves, &RegFrameT{numSlots, registers}
 }
 
@@ -120,7 +122,9 @@ func (alloc *allocatorT) findMoves(blocks []*regBlockT) (RegMoveMapT, *RegFrameT
 // id to get deterministic behavior.  These are the links in chains that
 // start where a link in a different chain, or not in one, ends, and the
 // links with fixed uses.
-func (alloc *allocatorT) selectLinks(candidates util.SetT[*cps.VariableT]) ([]*linkT, []*linkT, []*linkT) {
+func (alloc *allocatorT) selectLinks(
+	candidates util.SetT[*cps.VariableT],
+) ([]*linkT, []*linkT, []*linkT) {
 	slotLinks := []*linkT{}
 	joints := []*linkT{}
 	fixedUseLinks := []*linkT{}
@@ -162,8 +166,9 @@ func (alloc *allocatorT) selectLinks(candidates util.SetT[*cps.VariableT]) ([]*l
 // if the two have different values that are needed at the same time.
 
 type slotGroupT struct {
-	vars      []*cps.VariableT
-	conflicts util.SetT[*cps.VariableT] // variables live at the same time as any of these
+	vars []*cps.VariableT
+	// variables live at the same time as any of these
+	conflicts util.SetT[*cps.VariableT]
 }
 
 // The arguments passed to each JumpLambda output, other than constants.
@@ -195,7 +200,8 @@ func (finder *moveFinderT) findSlotGroups(
 	groups := map[*cps.VariableT]*slotGroupT{}
 	todo := []*cps.VariableT{}
 	addVar := func(vart *cps.VariableT) {
-		groups[vart] = &slotGroupT{[]*cps.VariableT{vart}, maps.Clone(finder.varConflicts[vart])}
+		groups[vart] = &slotGroupT{[]*cps.VariableT{vart},
+			maps.Clone(finder.varConflicts[vart])}
 		cps.Push(&todo, vart)
 	}
 	for _, vart := range inMemory {
@@ -247,7 +253,10 @@ type varIntervalT struct {
 // the starts and ends of their links' intervals in order.  An interval's
 // end is exclusive, so at each program point the ends are done before the
 // starts.
-func (finder *moveFinderT) findConflicts(links []*linkT, vars util.SetT[*cps.VariableT]) {
+func (finder *moveFinderT) findConflicts(
+	links []*linkT,
+	vars util.SetT[*cps.VariableT],
+) {
 	finder.varConflicts = map[*cps.VariableT]util.SetT[*cps.VariableT]{}
 	for vart := range vars {
 		finder.varConflicts[vart] = util.NewSet[*cps.VariableT]()
@@ -259,8 +268,10 @@ func (finder *moveFinderT) findConflicts(links []*linkT, vars util.SetT[*cps.Var
 		}
 	}
 	ends := slices.Clone(starts)
-	slices.SortFunc(starts, func(x, y varIntervalT) int { return x.interval.start - y.interval.start })
-	slices.SortFunc(ends, func(x, y varIntervalT) int { return x.interval.end - y.interval.end })
+	slices.SortFunc(starts,
+		func(x, y varIntervalT) int { return x.interval.start - y.interval.start })
+	slices.SortFunc(ends,
+		func(x, y varIntervalT) int { return x.interval.end - y.interval.end })
 
 	liveVars := util.NewSet[*cps.VariableT]()
 	endIndex := 0
@@ -283,9 +294,10 @@ func (finder *moveFinderT) findConflicts(links []*linkT, vars util.SetT[*cps.Var
 func (finder *moveFinderT) assignSlots(groups []*slotGroupT) int {
 	slotConflicts := []util.SetT[*cps.VariableT]{}
 	for _, group := range groups {
-		slot := slices.IndexFunc(slotConflicts, func(conflicts util.SetT[*cps.VariableT]) bool {
-			return !slices.ContainsFunc(group.vars, conflicts.Contains)
-		})
+		slot := slices.IndexFunc(slotConflicts,
+			func(conflicts util.SetT[*cps.VariableT]) bool {
+				return !slices.ContainsFunc(group.vars, conflicts.Contains)
+			})
 		if slot < 0 {
 			slot = len(slotConflicts)
 			cps.Push(&slotConflicts, util.NewSet[*cps.VariableT]())
@@ -303,7 +315,11 @@ func (finder *moveFinderT) assignSlots(groups []*slotGroupT) int {
 
 // Adds the moves to those done before the call or, if 'at' is true, as
 // part of it.
-func (finder *moveFinderT) addMoves(call *cps.CallNodeT, at bool, moves ...RegMoveT) {
+func (finder *moveFinderT) addMoves(
+	call *cps.CallNodeT,
+	at bool,
+	moves ...RegMoveT,
+) {
 	for _, move := range moves {
 		if move.From == move.To {
 			continue
@@ -384,7 +400,8 @@ func (finder *moveFinderT) findEdgeMoves(block *regBlockT) {
 			}
 		}
 		if isJump {
-			finder.addMoves(block.End, true, append(moves, finder.findJumpMoves(block, next)...)...)
+			finder.addMoves(block.End, true,
+				append(moves, finder.findJumpMoves(block, next)...)...)
 		} else {
 			finder.addMoves(next.Start, false, moves...)
 		}
@@ -400,8 +417,12 @@ func (finder *moveFinderT) findStores(block *regBlockT) {
 		stores := []RegMoveT{}
 		for j, spec := range block.outputSpecs[i] {
 			vart := call.Outputs[j]
-			if spec != nil && regAlloc(vart).definition != nil && regAlloc(vart).hasSlot {
-				cps.Push(&stores, RegMoveT{finder.location(regAlloc(vart).definition), RegLocationT{Slot: regAlloc(vart).slot}})
+			if spec != nil && regAlloc(vart).definition != nil &&
+				regAlloc(vart).hasSlot {
+
+				cps.Push(&stores,
+					RegMoveT{finder.location(regAlloc(vart).definition),
+						RegLocationT{Slot: regAlloc(vart).slot}})
 			}
 		}
 		if i != len(block.calls)-1 {
@@ -416,7 +437,10 @@ func (finder *moveFinderT) findStores(block *regBlockT) {
 
 // The outputs get their values from the arguments.  An output that is in
 // memory at any point is put there by the jump, if it isn't already.
-func (finder *moveFinderT) findJumpMoves(block *regBlockT, next *regBlockT) []RegMoveT {
+func (finder *moveFinderT) findJumpMoves(
+	block *regBlockT,
+	next *regBlockT,
+) []RegMoveT {
 	moves := []RegMoveT{}
 	for i, argument := range block.jumpArgs {
 		output := next.Start.Outputs[i]
@@ -430,7 +454,10 @@ func (finder *moveFinderT) findJumpMoves(block *regBlockT, next *regBlockT) []Re
 		}
 		// The argument's slot may be the same without being in the same group,
 		// but it still has the value.
-		if regAlloc(output).hasSlot && !(regAlloc(argument).hasSlot && regAlloc(argument).slot == regAlloc(output).slot) {
+		if regAlloc(output).hasSlot &&
+			!(regAlloc(argument).hasSlot &&
+				regAlloc(argument).slot == regAlloc(output).slot) {
+
 			moves = addMove(moves, from, RegLocationT{Slot: regAlloc(output).slot})
 		}
 	}

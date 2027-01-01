@@ -290,7 +290,10 @@ type RegisterClassT struct {
 	RegisterIndex map[RegisterT]int
 }
 
-func (class *RegisterClassT) SetRegisters(allRegisters []RegisterT, usableMask uint64) {
+func (class *RegisterClassT) SetRegisters(
+	allRegisters []RegisterT,
+	usableMask uint64,
+) {
 	registerIndex := map[RegisterT]int{}
 	usable := []RegisterT{}
 	for i, reg := range allRegisters {

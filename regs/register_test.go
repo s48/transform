@@ -117,13 +117,16 @@ func TestLiveRangeConflicts(t *testing.T) {
 		{"disjoint", liveRange(4, 6), liveRange(1, 3), false},
 		{"touching", liveRange(4, 6), liveRange(1, 4), false},
 		{"interleaved", liveRange(8, 9, 4, 5), liveRange(6, 7, 2, 3), false},
-		{"interleaved touching", liveRange(6, 8, 2, 4), liveRange(4, 6, 0, 2), false},
-		{"several in gap", liveRange(20, 22, 0, 2), liveRange(12, 14, 8, 10, 4, 6), false},
+		{"interleaved touching", liveRange(6, 8, 2, 4),
+			liveRange(4, 6, 0, 2), false},
+		{"several in gap", liveRange(20, 22, 0, 2),
+			liveRange(12, 14, 8, 10, 4, 6), false},
 		{"overlap", liveRange(4, 6), liveRange(2, 5), true},
 		{"nested", liveRange(1, 9), liveRange(4, 5), true},
 		{"identical", liveRange(4, 6), liveRange(4, 6), true},
 		{"first overlap", liveRange(20, 22, 4, 5), liveRange(21, 23, 1, 2), true},
-		{"last overlap", liveRange(20, 22, 4, 8), liveRange(12, 14, 9, 10, 1, 5), true},
+		{"last overlap", liveRange(20, 22, 4, 8),
+			liveRange(12, 14, 9, 10, 1, 5), true},
 		{"spans gap", liveRange(8, 10, 2, 4), liveRange(3, 9), true},
 	}
 	for _, test := range tests {
@@ -185,7 +188,8 @@ func TestLiveRangeUnion(t *testing.T) {
 		{"interleaved", liveRange(8, 9, 4, 5), liveRange(6, 7, 2, 3),
 			intervals(8, 9, 6, 7, 4, 5, 2, 3)},
 		{"fills gap", liveRange(8, 10, 2, 4), liveRange(4, 8), intervals(2, 10)},
-		{"all adjacent", liveRange(6, 8, 2, 4), liveRange(4, 6, 0, 2), intervals(0, 8)},
+		{"all adjacent", liveRange(6, 8, 2, 4), liveRange(4, 6, 0, 2),
+			intervals(0, 8)},
 		{"several left over", liveRange(20, 22), liveRange(12, 14, 8, 10, 4, 6),
 			intervals(20, 22, 12, 14, 8, 10, 4, 6)},
 	}
@@ -276,7 +280,8 @@ func TestLiveRangeRandom(t *testing.T) {
 			union := x.union(y)
 			checkLiveRange(t, union)
 			if liveRangeMask(union) != xMask|yMask {
-				t.Fatalf("%v union %v is %v", x.intervals, y.intervals, union.intervals)
+				t.Fatalf("%v union %v is %v", x.intervals, y.intervals,
+					union.intervals)
 			}
 		}
 
@@ -284,7 +289,8 @@ func TestLiveRangeRandom(t *testing.T) {
 		interval := intervalT{start, start + 1 + random.Intn(numTestPoints-start)}
 		conflict = xMask&liveRangeMask(&liveRangeT{[]intervalT{interval}}) != 0
 		if x.intervalConflicts(interval) != conflict {
-			t.Fatalf("%v intervalConflicts %v is not %v", x.intervals, interval, conflict)
+			t.Fatalf("%v intervalConflicts %v is not %v", x.intervals, interval,
+				conflict)
 		}
 	}
 }

@@ -78,7 +78,8 @@ func MarkChanged(node NodeT) {
 		if node.IsSimplified() {
 			for !start.IsNil() {
 				if IsCallNode(start) {
-					fmt.Printf("Simplified %v %s\n", start.IsSimplified(), CallString(start.(*CallNodeT)))
+					fmt.Printf("Simplified %v %s\n", start.IsSimplified(),
+						CallString(start.(*CallNodeT)))
 				} else {
 					fmt.Printf("Simplified %v ", start.IsSimplified())
 					PpCps(start)
@@ -195,18 +196,33 @@ func (calls *CallsT) AddCall(primop PrimopT, outputs []*VariableT, inputs []Node
 	}
 }
 
-func (calls *CallsT) AddPrimopVarsCall(primopName string, outputs []*VariableT, inputs ...NodeT) {
+func (calls *CallsT) AddPrimopVarsCall(
+	primopName string,
+	outputs []*VariableT,
+	inputs ...NodeT,
+) {
 	calls.AddCall(LookupPrimop(primopName), outputs, inputs)
 }
 
-func (calls *CallsT) BuildCall(primopName string, outputName string, outputType types.Type, inputs ...any) *VariableT {
+func (calls *CallsT) BuildCall(
+	primopName string,
+	outputName string,
+	outputType types.Type,
+	inputs ...any,
+) *VariableT {
 	output := MakeVariable(outputName, outputType)
-	calls.AddCall(LookupPrimop(primopName), []*VariableT{output}, Map(Nodeify, inputs))
+	calls.AddCall(LookupPrimop(primopName), []*VariableT{output},
+		Map(Nodeify, inputs))
 	return output
 }
 
-func (calls *CallsT) BuildVarCall(primopName string, output *VariableT, inputs ...any) {
-	calls.AddCall(LookupPrimop(primopName), []*VariableT{output}, Map(Nodeify, inputs))
+func (calls *CallsT) BuildVarCall(
+	primopName string,
+	output *VariableT,
+	inputs ...any,
+) {
+	calls.AddCall(LookupPrimop(primopName), []*VariableT{output},
+		Map(Nodeify, inputs))
 }
 
 func (calls *CallsT) BuildNoOutputCall(primopName string, inputs ...any) {
@@ -217,7 +233,11 @@ func (calls *CallsT) BuildNoOutputCall(primopName string, inputs ...any) {
 	calls.AddCall(LookupPrimop(primopName), nil, nodeInputs)
 }
 
-func (calls *CallsT) BuildFinalCall(primopName string, exits int, args ...any) *CallNodeT {
+func (calls *CallsT) BuildFinalCall(
+	primopName string,
+	exits int,
+	args ...any,
+) *CallNodeT {
 	argNodes := Map(Nodeify, args)
 	call := MakeCall(LookupPrimop(primopName), nil, argNodes[exits:]...)
 	call.Next = make([]*CallNodeT, exits)
@@ -417,7 +437,8 @@ func ReferencedIn(node *CallNodeT, vars []*VariableT) []*VariableT {
 // packages, are left out.
 func FreeVariables(calls ...*CallNodeT) []*VariableT {
 	free := []*VariableT{}
-	seen := util.NewSet[*VariableT]() // the variables in 'free' and those bound in 'calls'
+	// the variables in 'free' and those bound in 'calls'
+	seen := util.NewSet[*VariableT]()
 	var walk func(call *CallNodeT)
 	walk = func(call *CallNodeT) {
 		for _, output := range call.Outputs {
@@ -474,7 +495,11 @@ func ReplaceReferences(node *CallNodeT, vars []*VariableT) []*VariableT {
 // gives up when it finds a let or letrec that binds one.  This means
 // that it won't find identical joint points.
 
-func IdenticalCalls(x *CallNodeT, y *CallNodeT, counterparts map[*VariableT]*VariableT) bool {
+func IdenticalCalls(
+	x *CallNodeT,
+	y *CallNodeT,
+	counterparts map[*VariableT]*VariableT,
+) bool {
 	if !(x.Primop == y.Primop &&
 		len(x.Inputs) == len(y.Inputs) &&
 		len(x.Outputs) == len(y.Outputs) &&
@@ -520,7 +545,8 @@ func SameValue(x NodeT, y NodeT) bool {
 	if IsLiteralNode(x) && IsLiteralNode(y) {
 		xLit := x.(*LiteralNodeT)
 		yLit := y.(*LiteralNodeT)
-		return xLit.Type == yLit.Type && xLit.Value.ExactString() == yLit.Value.ExactString()
+		return xLit.Type == yLit.Type &&
+			xLit.Value.ExactString() == yLit.Value.ExactString()
 	}
 	return false
 }

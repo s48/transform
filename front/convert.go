@@ -71,10 +71,12 @@ func makeParamVars(fields []*ast.Field, env *envT, calls *CallsT) []*VariableT {
 	vars := []*VariableT{}
 	for _, field := range fields {
 		if len(field.Names) == 0 {
-			vars = append(vars, env.makePartVars("_", env.frontEnd.TypesInfo.Types[field.Type].Type)...)
+			vars = append(vars, env.makePartVars("_",
+				env.frontEnd.TypesInfo.Types[field.Type].Type)...)
 		}
 		for _, ident := range field.Names {
-			paramVarType := env.frontEnd.TypesInfo.Defs[ident].Type() // .Underlying()
+			// .Underlying()
+			paramVarType := env.frontEnd.TypesInfo.Defs[ident].Type()
 			paramVars := env.makePartVars(ident.Name, paramVarType)
 			vars = append(vars, paramVars...)
 			env.bindLocalVarToValue(ident, references(paramVars), true, calls)
@@ -117,7 +119,8 @@ func cpsLabeledStmt(astNode ast.Stmt, label *ast.Ident, env *envT, calls *CallsT
 			case token.CONST, token.TYPE:
 				// Do nothing: we assume that the Go front end has taken care of it.
 			default:
-				panic(fmt.Sprintf("unrecognized declaration at %s", source(decl.TokPos)))
+				panic(fmt.Sprintf("unrecognized declaration at %s",
+					source(decl.TokPos)))
 			}
 		default:
 			panic(fmt.Sprintf("unrecognized declaration at %s", source(decl.Pos())))
@@ -143,7 +146,8 @@ func cpsLabeledStmt(astNode ast.Stmt, label *ast.Ident, env *envT, calls *CallsT
 			rhs := cpsExpr(x.Rhs[0], env, calls)[0]
 			lhs := cpsLhs(x.Lhs[0], false, env, calls)
 			before := lhs.read(calls)
-			primop := binaryPrimop(opAssignPrimops[x.Tok], env.frontEnd.TypesInfo.Types[x.Lhs[0]].Type)
+			primop := binaryPrimop(opAssignPrimops[x.Tok],
+				env.frontEnd.TypesInfo.Types[x.Lhs[0]].Type)
 			after := makeExprCall(primop, x.TokPos, x.Lhs[0], env, calls, slices.Concat(before, rhs)...)[0]
 			lhs.write(after, calls)
 		default:
@@ -184,7 +188,8 @@ func cpsLabeledStmt(astNode ast.Stmt, label *ast.Ident, env *envT, calls *CallsT
 				values = cpsArguments(x.Results, env, calls)
 			}
 		}
-		anyValues := append([]any{env.returnVars.Top()}, anyNodes(flatten(values))...)
+		anyValues := append([]any{env.returnVars.Top()},
+			anyNodes(flatten(values))...)
 		calls.BuildFinalCall("return", 0, anyValues...)
 		calls.SetLastSource(x.Return)
 	case *ast.LabeledStmt:
@@ -315,7 +320,12 @@ func cpsBlock(statements []ast.Stmt, env *envT, calls *CallsT) {
 	}
 }
 
-func cpsBlockLabels(labels []*ast.Ident, blocks [][]ast.Stmt, env *envT, calls *CallsT) {
+func cpsBlockLabels(
+	labels []*ast.Ident,
+	blocks [][]ast.Stmt,
+	env *envT,
+	calls *CallsT,
+) {
 	vars := []*VariableT{}
 	for _, label := range labels {
 		obj := env.frontEnd.TypesInfo.ObjectOf(label)
@@ -430,7 +440,12 @@ func makeBoolJump(joinVar *VariableT, value bool) *CallsT {
 // of the tag against the CaseClause Exprs, jumping to the proper
 // clause body when it finds a match.
 
-func cpsSwitchStatement(x *ast.SwitchStmt, label *ast.Ident, env *envT, calls *CallsT) {
+func cpsSwitchStatement(
+	x *ast.SwitchStmt,
+	label *ast.Ident,
+	env *envT,
+	calls *CallsT,
+) {
 	if x.Init != nil {
 		cpsStmt(x.Init, env, calls)
 	}
@@ -517,7 +532,8 @@ func cpsSwitchCaseCond(
 			value = caseValue.single()
 		} else {
 			inputs := slices.Concat(Map(CopyNodeTree, tag), caseValue)
-			value = MakeReferenceNode(calls.BuildCall("==", "v", types.Typ[types.Bool], anyNodes(inputs)...))
+			value = MakeReferenceNode(calls.BuildCall("==", "v",
+				types.Typ[types.Bool], anyNodes(inputs)...))
 		}
 		trueCall := MakeCall(LookupPrimop("jump"), nil, MakeReferenceNode(bodyVar))
 		trueCall.Next = nil
@@ -566,7 +582,8 @@ func cpsForLoop(forStmt *ast.ForStmt, label *ast.Ident, env *envT, calls *CallsT
 		cond = cpsExpr(forStmt.Cond, env, condCalls)[0].single()
 	}
 
-	makeForLoop(condCalls, cond, body, post, copyBack, label, forStmt.For, env, calls)
+	makeForLoop(condCalls, cond, body, post, copyBack, label, forStmt.For,
+		env, calls)
 }
 
 // Gives each part of each variable declared by 'init', if it is a short
@@ -604,7 +621,8 @@ func copyIterationVars(lhs ast.Expr, env *envT, condCalls, copyBack *CallsT) {
 func copyCell(from *VariableT, to *VariableT, env *envT, calls *CallsT) {
 	contents := env.makePartVars(from.Name, CellContentsType(from))
 	calls.AddPrimopVarsCall("cellRef", contents, MakeReferenceNode(from))
-	calls.BuildNoOutputCall("cellSet", append([]any{to}, anyNodes(references(contents))...)...)
+	calls.BuildNoOutputCall("cellSet",
+		append([]any{to}, anyNodes(references(contents))...)...)
 }
 
 // RangeStmt has:
@@ -631,7 +649,12 @@ func copyCell(from *VariableT, to *VariableT, env *envT, calls *CallsT) {
 //   their scope is the block of the "for" statement and each
 //   iteration has its own new variables
 
-func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *CallsT) {
+func cpsRangeLoop(
+	rangeStmt *ast.RangeStmt,
+	label *ast.Ident,
+	env *envT,
+	calls *CallsT,
+) {
 	// The parts of the value ranged over.
 	rangeVal := cpsExpr(rangeStmt.X, env, calls)[0]
 	counterType := types.Type(types.Typ[types.Int])
@@ -643,7 +666,8 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *
 	}
 	counterVar := MakeVariable("index", types.NewPointer(counterType), rangeStmt.For)
 	env.addMakeCell(counterVar)
-	counter := &PointerLhsT{env, "cellRef", "cellSet", counterVar, rangeStmt.For, true}
+	counter := &PointerLhsT{env, "cellRef", "cellSet", counterVar,
+		rangeStmt.For, true}
 	hasKey := rangeStmt.Key != nil && !isBlank(rangeStmt.Key)
 	hasValue := rangeStmt.Value != nil && !isBlank(rangeStmt.Value)
 	// The loop runs from 0 to rangeLimit, and the values are from
@@ -663,20 +687,23 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *
 		// gets the elements of the slice as it was then, which
 		// assigning to the slice in the loop does not change, as it
 		// replaces the slice's parts.  The length is only read once.
-		rangeLimit = MakeReferenceNode(calls.BuildCall("len", "len", types.Typ[types.Int], anyNodes(rangeVal)...))
+		rangeLimit = MakeReferenceNode(calls.BuildCall("len", "len",
+			types.Typ[types.Int], anyNodes(rangeVal)...))
 		indexPrimop = "sliceIndex"
 	case *types.Array:
 		// The range expression is evaluated once, so a value variable
 		// gets the elements of a copy of the array.  An array pointed
 		// to is not copied.
 		if hasValue && !isArrayPointer {
-			rangeVal = valueT{freshAggregateCopy(rangeVal.single(), rangeType, calls)}
+			rangeVal = valueT{freshAggregateCopy(rangeVal.single(),
+				rangeType, calls)}
 		}
 		rangeLimit = MakeLiteral(big.NewInt(rangeType.Len()), types.Typ[types.Int])
 		indexPrimop = "arrayIndex"
 	}
 	if hasValue && indexPrimop == "" {
-		panic(fmt.Sprintf("range value over an unsupported type at %s", source(rangeStmt.X.Pos())))
+		panic(fmt.Sprintf("range value over an unsupported type at %s",
+			source(rangeStmt.X.Pos())))
 	}
 	counter.write(valueT{MakeLiteral(big.NewInt(0), types.Typ[types.Int])}, calls)
 	body := func(env *envT, calls *CallsT) {
@@ -696,13 +723,16 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *
 			inputs := append(Map(CopyNodeTree, rangeVal), CopyNodeTree(index))
 			if isAggregateType(valueType) {
 				valueVar := MakeVariable("v", valueType)
-				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{valueVar}, inputs...)
+				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{valueVar},
+					inputs...)
 				valueLhs.write(valueT{MakeReferenceNode(valueVar)}, calls)
 			} else {
 				pointerVar := MakeVariable("v", types.NewPointer(valueType))
-				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar}, inputs...)
+				calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar},
+					inputs...)
 				valueVars := env.makePartVars("v", valueType)
-				calls.AddPrimopVarsCall("pointerRef", valueVars, MakeReferenceNode(pointerVar))
+				calls.AddPrimopVarsCall("pointerRef", valueVars,
+					MakeReferenceNode(pointerVar))
 				valueLhs.write(references(valueVars), calls)
 			}
 		}
@@ -722,10 +752,12 @@ func cpsRangeLoop(rangeStmt *ast.RangeStmt, label *ast.Ident, env *envT, calls *
 	// index < rangeLimit
 	condCalls := MakeCalls()
 	index = counter.read(condCalls).single()
-	condVar := condCalls.BuildCall("<", "cond", types.Typ[types.Bool], index, rangeLimit)
+	condVar := condCalls.BuildCall("<", "cond", types.Typ[types.Bool], index,
+		rangeLimit)
 	condCalls.SetLastSource(rangeStmt.Range)
 
-	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, nil, label, rangeStmt.For, env, calls)
+	makeForLoop(condCalls, MakeReferenceNode(condVar), body, post, nil, label,
+		rangeStmt.For, env, calls)
 	if indexPrimop == "arrayIndex" {
 		// The limit is a literal, so the loop has only used copies.
 		EraseAll(rangeVal)

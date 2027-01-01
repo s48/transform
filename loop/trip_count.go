@@ -173,7 +173,9 @@ func (test *loopTestT) countTrips(start NodeT) int {
 		}
 		past += test.step
 	}
-	if comparison == token.LSS && !isOrdered(start, limit, test.offset, test.step, trips) {
+	if comparison == token.LSS &&
+		!isOrdered(start, limit, test.offset, test.step, trips) {
+
 		return 0
 	}
 	return trips
@@ -224,7 +226,9 @@ func distance(from NodeT, to NodeT) (int64, bool) {
 	if fromBase == toBase {
 		return offset, true
 	}
-	if fromBase == nil || toBase == nil || fromBase.Binder == nil || toBase.Binder == nil {
+	if fromBase == nil || toBase == nil || fromBase.Binder == nil ||
+		toBase.Binder == nil {
+
 		return 0, false
 	}
 	fromCall := fromBase.Binder

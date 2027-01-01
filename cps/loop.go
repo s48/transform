@@ -117,7 +117,10 @@ func SetBlockCounts[B LoopBlockerT[B]](blocks []B, counts BlockCountsT) {
 // FindBasicBlocks finds them, and the loop headers, each before the
 // headers of the loops in its loop.  As with FindBasicBlocks, each call
 // has the block that it is in as its Block.
-func FindLoopBlocks[B LoopBlockerT[B]](top *CallNodeT, makeBlock func() B) ([]B, []B) {
+func FindLoopBlocks[B LoopBlockerT[B]](
+	top *CallNodeT,
+	makeBlock func() B,
+) ([]B, []B) {
 	blocks := FindBasicBlocks(top, makeBlock)
 	return blocks, FindLoops(blocks)
 }
@@ -130,7 +133,8 @@ func FindLoops[B LoopBlockerT[B]](blocks []B) []B {
 	var none B
 	for _, block := range blocks {
 		loop := block.Loop()
-		*loop = GenericLoopBlockT[B]{Start: loop.Start, End: loop.End, Next: loop.Next,
+		*loop = GenericLoopBlockT[B]{Start: loop.Start, End: loop.End,
+			Next:  loop.Next,
 			Count: loop.Count, HasCount: loop.HasCount}
 	}
 	for _, block := range blocks {
@@ -150,7 +154,9 @@ func FindLoops[B LoopBlockerT[B]](blocks []B) []B {
 	headers := []B{}
 	for _, block := range blocks {
 		for _, next := range block.Loop().Next {
-			for dom := block.Loop().dominator; dom != blocks[0]; dom = dom.Loop().dominator {
+			for dom := block.Loop().dominator; dom !=
+				blocks[0]; dom = dom.Loop().dominator {
+
 				if next == dom {
 					header := next.Loop()
 					if len(header.BackEdges) == 0 {
@@ -196,7 +202,9 @@ func FindLoops[B LoopBlockerT[B]](blocks []B) []B {
 		}
 	}
 	for _, block := range blocks {
-		for header := block.Loop().LoopHeader; header != none; header = header.Loop().LoopParent {
+		for header := block.Loop().LoopHeader; header !=
+			none; header = header.Loop().LoopParent {
+
 			Push(&header.Loop().LoopBlocks, block)
 		}
 	}
@@ -245,7 +253,11 @@ func Dominates[B LoopBlockerT[B]](dominator B, block B) bool {
 
 // Calls 'setResult' on each node that can be reached from 'rootNode' by way
 // of 'succ', and on the node's immediate dominator.  The root is its own.
-func FindDominators[T comparable](rootNode T, succ func(T) []T, setResult func(T, T)) {
+func FindDominators[T comparable](
+	rootNode T,
+	succ func(T) []T,
+	setResult func(T, T),
+) {
 	nodes := []T{}
 	indexes := map[T]int{}
 	var findNodes func(node T)

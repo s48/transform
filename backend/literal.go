@@ -39,7 +39,8 @@ func varsForLiterals(call *cps.CallNodeT, vars map[string]*cps.VariableT) {
 	addedValues := []string{}
 	if inputs != nil {
 		if len(inputs) != len(call.Inputs) {
-			panic(fmt.Sprintf("Primop %s returned %d input registers but has %d inputs. %s",
+			panic(fmt.Sprintf(
+				"Primop %s returned %d input registers but has %d inputs. %s",
 				call.Primop.Name(), len(inputs), len(call.Inputs), call))
 		}
 		for i, input := range call.Inputs {
@@ -58,7 +59,8 @@ func varsForLiterals(call *cps.CallNodeT, vars map[string]*cps.VariableT) {
 				continue
 			}
 			vart = cps.MakeVariable("v", literal.Type, literal.Source())
-			loadCall := cps.MakeCall(cps.LookupPrimop("loadReg"), []*cps.VariableT{vart}, cps.DetachInput(literal))
+			loadCall := cps.MakeCall(cps.LookupPrimop("loadReg"),
+				[]*cps.VariableT{vart}, cps.DetachInput(literal))
 			loadCall.SetSource(call.Source())
 			cps.InsertCallParent(call, loadCall)
 			cps.AttachInput(call, i, cps.MakeReferenceNode(vart))

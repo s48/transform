@@ -33,10 +33,16 @@ func IsErrorType(typ types.Type) bool {
 // err.Error(), for an 'err' of Go's built-in error type, which is the
 // errorMessage primop.  Like cpsMethodCall, it returns the procedure,
 // here the primop, and the receiver.
-func cpsErrorMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *envT, calls *CallsT) (NodeT, valueT) {
+func cpsErrorMethodCall(
+	x *ast.SelectorExpr,
+	selection *types.Selection,
+	env *envT,
+	calls *CallsT,
+) (NodeT, valueT) {
 	primop := LookupPrimop("errorMessage")
 	if primop == nil {
-		panic(fmt.Sprintf("the error method %s is not supported at %s", x.Sel.Name, source(x.Pos())))
+		panic(fmt.Sprintf("the error method %s is not supported at %s", x.Sel.Name,
+			source(x.Pos())))
 	}
 	vart := MakeVariable(x.Sel.Name, selection.Type(), x.Sel.Pos())
 	vart.Flags["primop"] = primop
@@ -47,7 +53,8 @@ func cpsErrorMethodCall(x *ast.SelectorExpr, selection *types.Selection, env *en
 // Refuses 'decl' if it is an Error method that would let its receiver
 // type be used as an error, unless it is in the errors package.
 func (frontEnd *FrontEndT) checkErrorMethod(decl *ast.FuncDecl) {
-	errorMethod := types.Universe.Lookup("error").Type().Underlying().(*types.Interface).Method(0)
+	errorMethod := types.Universe.Lookup(
+		"error").Type().Underlying().(*types.Interface).Method(0)
 	if decl.Recv == nil || decl.Name.Name != errorMethod.Name() {
 		return
 	}
@@ -58,7 +65,9 @@ func (frontEnd *FrontEndT) checkErrorMethod(decl *ast.FuncDecl) {
 	// types.Identical ignores the receivers.
 	signature := method.Type().(*types.Signature)
 	if types.Identical(signature, errorMethod.Type()) {
-		panic(fmt.Sprintf("%s: the method %s.%s is not supported, as only the errors package may make errors",
-			frontEnd.FileSet.Position(decl.Name.Pos()), signature.Recv().Type(), method.Name()))
+		panic(
+			fmt.Sprintf("%s: the method %s.%s is not supported, as only the errors package may make errors",
+				frontEnd.FileSet.Position(decl.Name.Pos()), signature.Recv().Type(),
+				method.Name()))
 	}
 }

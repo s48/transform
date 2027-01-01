@@ -28,7 +28,8 @@ func (frontEnd *FrontEndT) makeInitProc(env *envT) (*VariableT, *CallNodeT) {
 	if len(inits) == 0 && len(frontEnd.initFuncVars) == 0 {
 		return nil, nil
 	}
-	vart := MakeVariable("(init)", types.NewSignatureType(nil, nil, nil, nil, nil, false))
+	vart := MakeVariable("(init)",
+		types.NewSignatureType(nil, nil, nil, nil, nil, false))
 	vart.Flags[PackageFlag] = &PackageBindingT{
 		Path: pkg.TypesPackage.Path(),
 		Name: "(init)",
@@ -116,7 +117,9 @@ func (frontEnd *FrontEndT) addStaticElements(
 		} else {
 			typeAndValue := frontEnd.TypesInfo.Types[elt.value]
 			basic, isBasic := typeAndValue.Type.Underlying().(*types.Basic)
-			if typeAndValue.Value == nil || !isBasic || basic.Info()&types.IsInteger == 0 {
+			if typeAndValue.Value == nil || !isBasic ||
+				basic.Info()&types.IsInteger == 0 {
+
 				return false
 			}
 			Push(elements, LiteralElementT{eltPath, typeAndValue.Value})

@@ -102,7 +102,9 @@ func (loop *loopBlockT) hoistInvariants() {
 			next := call.Next[0]
 			if loop.isInvariant(call) {
 				moveCall(call, binder)
-			} else if readsMove && everyIteration.Contains(block) && loop.isInvariantRead(call) {
+			} else if readsMove && everyIteration.Contains(block) &&
+				loop.isInvariantRead(call) {
+
 				if !atEntryKnown {
 					atEntry = loop.bindAtEntry()
 					atEntryKnown = true

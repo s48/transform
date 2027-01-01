@@ -236,7 +236,8 @@ func addPatternRule(rule *patternRuleT) {
 		flatPatternRules[name] = append(flatPatternRules[name], rule)
 	} else {
 		for _, leaf := range leaves {
-			patternLeaves[leaf.name] = append(patternLeaves[leaf.name], patternLeafT{rule, leaf})
+			patternLeaves[leaf.name] = append(patternLeaves[leaf.name],
+				patternLeafT{rule, leaf})
 		}
 	}
 }
@@ -258,7 +259,8 @@ func findPatternLeaves(pattern *patternT, leaves *[]*patternT) {
 
 // The message for an error in 'rule'.
 func (rule *patternRuleT) failure(format string, args ...any) string {
-	return fmt.Sprintf("pattern rule %s: %s", rule.text, fmt.Sprintf(format, args...))
+	return fmt.Sprintf("pattern rule %s: %s", rule.text,
+		fmt.Sprintf(format, args...))
 }
 
 func parsePatternRule(sexp *util.SExpT) *patternRuleT {
@@ -284,7 +286,10 @@ func parsePatternRule(sexp *util.SExpT) *patternRuleT {
 
 // Parses 'sexp', part of the input.  'typeName' is the type given to it
 // by an enclosing annotation, or "" if there is none.
-func (parser *patternRuleParserT) parseInput(sexp *util.SExpT, typeName string) *patternT {
+func (parser *patternRuleParserT) parseInput(
+	sexp *util.SExpT,
+	typeName string,
+) *patternT {
 	annotation, typed, isTyped := typeAnnotation(sexp)
 	if isTyped {
 		parser.checkOneType(typeName, annotation)
@@ -295,11 +300,13 @@ func (parser *patternRuleParserT) parseInput(sexp *util.SExpT, typeName string) 
 	}
 	switch {
 	case sexp.Kind == util.SExpInt:
-		return &patternT{kind: valuePattern, value: sexpValue(sexp), typeName: typeName}
+		return &patternT{kind: valuePattern, value: sexpValue(sexp),
+			typeName: typeName}
 	case sexp.Kind == util.SExpSymbol:
 		parser.checkValueName(sexp.Symbol)
 		parser.bindName(sexp.Symbol, false) // bound, but not to a literal
-		return &patternT{kind: variablePattern, name: sexp.Symbol, typeName: typeName}
+		return &patternT{kind: variablePattern, name: sexp.Symbol,
+			typeName: typeName}
 	case sexp.IsQuote():
 		quoted := sexp.List[1]
 		switch quoted.Kind {
@@ -308,9 +315,11 @@ func (parser *patternRuleParserT) parseInput(sexp *util.SExpT, typeName string) 
 		case util.SExpSymbol:
 			parser.checkValueName(quoted.Symbol)
 			parser.bindName(quoted.Symbol, true) // bound to a literal
-			return &patternT{kind: literalPattern, name: quoted.Symbol, typeName: typeName}
+			return &patternT{kind: literalPattern, name: quoted.Symbol,
+				typeName: typeName}
 		}
-		panic(parser.rule.failure("%s: a computed literal can't be in the input", sexp))
+		panic(parser.rule.failure("%s: a computed literal can't be in the input",
+			sexp))
 	default: // necessarily a list, but Go prefers defaults
 		pattern := parser.makeCallPattern(sexp, typeName)
 		for i, arg := range sexp.List[1:] {
@@ -325,7 +334,10 @@ func (parser *patternRuleParserT) parseInput(sexp *util.SExpT, typeName string) 
 
 // Parses 'sexp', part of the output.  'typeName' is the type given to
 // it by an enclosing annotation, or "" if there is none.
-func (parser *patternRuleParserT) parseOutput(sexp *util.SExpT, typeName string) *patternT {
+func (parser *patternRuleParserT) parseOutput(
+	sexp *util.SExpT,
+	typeName string,
+) *patternT {
 	annotation, typed, isTyped := typeAnnotation(sexp)
 	if isTyped {
 		parser.checkOneType(typeName, annotation)
@@ -334,7 +346,8 @@ func (parser *patternRuleParserT) parseOutput(sexp *util.SExpT, typeName string)
 	}
 	switch {
 	case sexp.Kind == util.SExpInt:
-		return &patternT{kind: valuePattern, value: sexpValue(sexp), typeName: typeName}
+		return &patternT{kind: valuePattern, value: sexpValue(sexp),
+			typeName: typeName}
 	case sexp.Kind == util.SExpSymbol:
 		parser.checkBound(sexp.Symbol)
 		parser.checkUntyped(typeName, sexp)
@@ -347,7 +360,8 @@ func (parser *patternRuleParserT) parseOutput(sexp *util.SExpT, typeName string)
 		case util.SExpSymbol:
 			parser.checkBound(quoted.Symbol)
 			if !parser.bound[quoted.Symbol] {
-				panic(parser.rule.failure("%s, but %s does not match a literal", sexp, quoted))
+				panic(parser.rule.failure("%s, but %s does not match a literal",
+					sexp, quoted))
 			}
 			parser.checkUntyped(typeName, sexp)
 			return &patternT{kind: variablePattern, name: quoted.Symbol}
@@ -362,7 +376,8 @@ func (parser *patternRuleParserT) parseOutput(sexp *util.SExpT, typeName string)
 		template := parser.makeCallPattern(sexp, typeName)
 		// The type gives a conversion's primop.
 		if template.name == conversionName && typeName == "" {
-			panic(parser.rule.failure("a %s in an output needs a type", conversionName))
+			panic(parser.rule.failure("a %s in an output needs a type",
+				conversionName))
 		}
 		for _, arg := range sexp.List[1:] {
 			argTemplate := parser.parseOutput(arg, "")
@@ -412,11 +427,15 @@ func (parser *patternRuleParserT) parseExpression(sexp *util.SExpT) *patternT {
 	}
 }
 
-func (parser *patternRuleParserT) makeCallPattern(sexp *util.SExpT, typeName string) *patternT {
+func (parser *patternRuleParserT) makeCallPattern(
+	sexp *util.SExpT,
+	typeName string,
+) *patternT {
 	if len(sexp.List) == 0 || sexp.List[0].Kind != util.SExpSymbol {
 		panic(parser.rule.failure("%s is not a call", sexp))
 	}
-	return &patternT{kind: callPattern, name: sexp.List[0].Symbol, typeName: typeName}
+	return &patternT{kind: callPattern, name: sexp.List[0].Symbol,
+		typeName: typeName}
 }
 
 // Something can't have two types, 'typeName' from an enclosing
@@ -430,14 +449,20 @@ func (parser *patternRuleParserT) checkOneType(typeName string, other string) {
 // A matched value, 'sexp' in the output, can't be given a type.
 func (parser *patternRuleParserT) checkUntyped(typeName string, sexp *util.SExpT) {
 	if typeName != "" {
-		panic(parser.rule.failure("(%s %s): matched values can't be given types", typeName, sexp))
+		panic(parser.rule.failure("(%s %s): matched values can't be given types",
+			typeName, sexp))
 	}
 }
 
 // 'template', parsed from 'sexp', is an input of a call in the output.
 // If it is a call or a number it must have a type.
-func (parser *patternRuleParserT) checkHasType(sexp *util.SExpT, template *patternT) {
-	if (template.kind == callPattern || template.kind == valuePattern) && template.typeName == "" {
+func (parser *patternRuleParserT) checkHasType(
+	sexp *util.SExpT,
+	template *patternT,
+) {
+	if (template.kind == callPattern || template.kind == valuePattern) &&
+		template.typeName == "" {
+
 		panic(parser.rule.failure("%s needs a type", sexp))
 	}
 }

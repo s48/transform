@@ -162,7 +162,11 @@ func (match *patternMatchT) sharesCalls(calls map[*CallNodeT]bool) bool {
 // the call pattern that it is an argument of against the call that
 // 'ref' is an input to, and so on up to the rule's input.  Returns the
 // completed match (see finishMatch), or nil if there is none.
-func climbPatternVia(pattern *patternT, ref *ReferenceNodeT, match *patternMatchT) *patternMatchT {
+func climbPatternVia(
+	pattern *patternT,
+	ref *ReferenceNodeT,
+	match *patternMatchT,
+) *patternMatchT {
 	parent := pattern.parent
 	user := ref.Parent()
 	if user.CallType != CallExit ||
@@ -196,7 +200,12 @@ func climbPatternVia(pattern *patternT, ref *ReferenceNodeT, match *patternMatch
 // Matches 'call' against 'pattern', a call pattern, adding to 'match'.
 // If 'skip' is not -1, the argument pattern at that index has already
 // been matched.  'match' is left partly filled in if there is no match.
-func matchPatternCall(pattern *patternT, call *CallNodeT, skip int, match *patternMatchT) bool {
+func matchPatternCall(
+	pattern *patternT,
+	call *CallNodeT,
+	skip int,
+	match *patternMatchT,
+) bool {
 	if patternPrimopName(call) != pattern.name {
 		return false
 	}
@@ -205,10 +214,13 @@ func matchPatternCall(pattern *patternT, call *CallNodeT, skip int, match *patte
 			CallString(call), len(call.Inputs), len(pattern.args)))
 	}
 	if pattern.typeName != "" && len(call.Outputs) != 1 {
-		panic(match.rule.failure("%s has %d outputs, so it can't be given the type %s",
+		panic(match.rule.failure(
+			"%s has %d outputs, so it can't be given the type %s",
 			CallString(call), len(call.Outputs), pattern.typeName))
 	}
-	if pattern.typeName != "" && !match.matchType(pattern.typeName, call.Outputs[0].Type) {
+	if pattern.typeName != "" &&
+		!match.matchType(pattern.typeName, call.Outputs[0].Type) {
+
 		return false
 	}
 	match.calls[pattern] = call
@@ -420,7 +432,8 @@ func (match *patternMatchT) apply() {
 	builder := &templateBuilderT{match, call.Source(), MakeCalls()}
 	if output.kind != callPattern {
 		if len(call.Outputs) != 1 || len(call.Next) != 1 {
-			panic(rule.failure("%s has %d outputs and %d exits, so it can't be replaced by a value",
+			panic(rule.failure(
+				"%s has %d outputs and %d exits, so it can't be replaced by a value",
 				CallString(call), len(call.Outputs), len(call.Next)))
 		}
 		value := builder.value(output)
@@ -539,9 +552,13 @@ func (builder *templateBuilderT) value(template *patternT) NodeT {
 	panic(fmt.Sprintf("pattern rule %s: odd template", builder.rule.text))
 }
 
-func (builder *templateBuilderT) literal(value constant.Value, typ types.Type) NodeT {
+func (builder *templateBuilderT) literal(
+	value constant.Value,
+	typ types.Type,
+) NodeT {
 	if typ == nil {
-		panic(builder.rule.failure("no type for the literal %s", value.ExactString()))
+		panic(builder.rule.failure("no type for the literal %s",
+			value.ExactString()))
 	}
 	literal := MakeLiteral(value, typ)
 	WrapIntLiteral(literal)
@@ -620,9 +637,10 @@ type expressionFunctionT func(args []expressionValueT) (expressionValueT, bool)
 var expressionFunctions = map[string]expressionFunctionT{}
 
 var goOpToken = map[string]token.Token{"+": token.ADD,
-	"-":  token.SUB,
-	"*":  token.MUL,
-	"/":  token.QUO_ASSIGN, // constant.BinaryOp(QUO) gives a rational; QUO_ASSIGN truncates to an integer
+	"-": token.SUB,
+	"*": token.MUL,
+	// constant.BinaryOp(QUO) gives a rational; QUO_ASSIGN truncates to an integer
+	"/":  token.QUO_ASSIGN,
 	"%":  token.REM,
 	"&":  token.AND,
 	"|":  token.OR,
@@ -640,9 +658,12 @@ func init() {
 		if !integerArgs(args, 1) {
 			return expressionValueT{}, false
 		}
-		return expressionValueT{constant.UnaryOp(token.SUB, args[0].value, 0), args[0].typ}, true
+		return expressionValueT{constant.UnaryOp(token.SUB, args[0].value, 0),
+			args[0].typ}, true
 	}
-	expressionFunctions["bitwiseNot"] = func(args []expressionValueT) (expressionValueT, bool) {
+	expressionFunctions["bitwiseNot"] = func(
+		args []expressionValueT,
+	) (expressionValueT, bool) {
 		if !integerArgs(args, 1) {
 			return expressionValueT{}, false
 		}
@@ -656,7 +677,8 @@ func init() {
 				precision = uint(numBytes * 8)
 			}
 		}
-		return expressionValueT{constant.UnaryOp(token.XOR, args[0].value, precision), args[0].typ}, true
+		return expressionValueT{constant.UnaryOp(token.XOR, args[0].value,
+			precision), args[0].typ}, true
 	}
 	expressionFunctions["<"] = comparisonExpressionFunction(token.LSS)
 	expressionFunctions["<="] = comparisonExpressionFunction(token.LEQ)
@@ -684,7 +706,9 @@ func init() {
 		_, signed := typ.IntegerSize()
 		return expressionValueT{value: constant.MakeBool(signed)}, true
 	}
-	expressionFunctions["powerOfTwo"] = func(args []expressionValueT) (expressionValueT, bool) {
+	expressionFunctions["powerOfTwo"] = func(
+		args []expressionValueT,
+	) (expressionValueT, bool) {
 		if !integerArgs(args, 1) {
 			return expressionValueT{}, false
 		}
@@ -704,7 +728,9 @@ func init() {
 		if !booleanArgs(args, 1) {
 			return expressionValueT{}, false
 		}
-		return expressionValueT{value: constant.MakeBool(!constant.BoolVal(args[0].value))}, true
+		return expressionValueT{
+			value: constant.MakeBool(!constant.BoolVal(args[0].value)),
+		}, true
 	}
 }
 
@@ -713,10 +739,13 @@ func binaryExpressionFunction(op token.Token) expressionFunctionT {
 		if !integerArgs(args, 2) {
 			return expressionValueT{}, false
 		}
-		if (op == token.QUO_ASSIGN || op == token.REM) && constant.Sign(args[1].value) == 0 {
+		if (op == token.QUO_ASSIGN || op == token.REM) &&
+			constant.Sign(args[1].value) == 0 {
+
 			return expressionValueT{}, false
 		}
-		return expressionValueT{constant.BinaryOp(args[0].value, op, args[1].value), firstType(args)}, true
+		return expressionValueT{constant.BinaryOp(args[0].value, op, args[1].value),
+			firstType(args)}, true
 	}
 }
 
@@ -735,7 +764,8 @@ func shiftExpressionFunction(op token.Token) expressionFunctionT {
 		if !exact || maxExpressionShift < count {
 			return expressionValueT{}, false
 		}
-		return expressionValueT{constant.Shift(args[0].value, op, uint(count)), args[0].typ}, true
+		return expressionValueT{constant.Shift(args[0].value, op, uint(count)),
+			args[0].typ}, true
 	}
 }
 
@@ -744,7 +774,10 @@ func comparisonExpressionFunction(op token.Token) expressionFunctionT {
 		if !integerArgs(args, 2) {
 			return expressionValueT{}, false
 		}
-		return expressionValueT{value: constant.MakeBool(constant.Compare(args[0].value, op, args[1].value))}, true
+		return expressionValueT{
+			value: constant.MakeBool(constant.Compare(args[0].value,
+				op, args[1].value)),
+		}, true
 	}
 }
 

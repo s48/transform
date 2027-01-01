@@ -124,11 +124,13 @@ func findSeparators(start *sepNodeT) (SetT[int], [][]int) {
 
 func SeparatorsTest() {
 	//    graph := map[int][]int{0: []int{1, 2, 3}, 1: []int{1}, 2: []int{3, 4}, 3: []int{2, 5}, 4: []int{}, 5: []int{}}
-	graph := map[int][]int{0: []int{1, 2}, 1: []int{1, 3}, 2: []int{1, 3}, 3: []int{}, 4: []int{}, 5: []int{}}
+	graph := map[int][]int{0: []int{1, 2}, 1: []int{1, 3}, 2: []int{1, 3},
+		3: []int{}, 4: []int{}, 5: []int{}}
 	//    graph := map[int][]int{0: []int{1}, 1: []int{2, 4}, 2: []int{2, 1, 4}, 3: []int{3}, 4: []int{5}, 5: []int{}}
 	//    graph := map[int][]int{1: []int{2}, 2: []int{3}, 3: []int{2}}
 	//    graph := map[int][]int{2: []int{3}, 3: []int{3}}
-	seps, comps := GraphSeparators([]int{0, 1, 2, 3, 4, 5}, func(i int) []int { return graph[i] })
+	seps, comps := GraphSeparators([]int{0, 1, 2, 3, 4, 5},
+		func(i int) []int { return graph[i] })
 	fmt.Printf("separators:")
 	for _, elt := range seps {
 		fmt.Printf(" %d", elt)

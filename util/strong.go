@@ -40,7 +40,8 @@ func StronglyConnectedComponents[K comparable](inputs []K, edges func(K) []K) []
 	for i := len(order) - 1; 0 <= i; i-- {
 		node := order[i]
 		component := []K{}
-		visitPostorder(node, true, func(n *nodeT) { component = append(component, inputs[n.index]) })
+		visitPostorder(node, true,
+			func(n *nodeT) { component = append(component, inputs[n.index]) })
 		if 0 < len(component) {
 			result = append(result, component)
 		}
@@ -77,12 +78,14 @@ func visitPostorder(node *nodeT, up bool, visit func(*nodeT)) {
 }
 
 func StronglyConnectedTest() {
-	graph := map[int][]int{0: []int{1}, 1: []int{2, 4}, 2: []int{3, 4}, 3: []int{1, 2}, 4: []int{5}, 5: []int{}}
+	graph := map[int][]int{0: []int{1}, 1: []int{2, 4}, 2: []int{3, 4},
+		3: []int{1, 2}, 4: []int{5}, 5: []int{}}
 	//    graph := map[int][]int{0: []int{1}, 1: []int{2, 4}, 2: []int{2, 1, 4}, 3: []int{3}, 4: []int{5}, 5: []int{}}
 	//    graph := map[int][]int{1: []int{2}, 2: []int{3}, 3: []int{2}}
 	//    graph := map[int][]int{2: []int{3}, 3: []int{3}}
 	//   scc := StronglyConnectedComponents([]int{0, 1, 2, 3, 4, 5}, func (i int) []int { return graph[i] })
-	scc := StronglyConnectedComponents([]int{5, 4, 3, 2, 1, 0}, func(i int) []int { return graph[i] })
+	scc := StronglyConnectedComponents([]int{5, 4, 3, 2, 1, 0},
+		func(i int) []int { return graph[i] })
 	for _, component := range scc {
 		for i, elt := range component {
 			if 0 < i {

@@ -95,10 +95,15 @@ func UnrollLoopsByFactor(top *CallNodeT) bool {
 // it, it has no suitable test, or there is no factor for it.  'blocks' has
 // all of the blocks in the loop's procedure, as FindLoopBlocks returns them.
 // If this makes a second loop then its lambda is added to 'done'.
-func (loop *loopBlockT) unrollByFactor(blocks []*loopBlockT, done util.SetT[*CallNodeT]) bool {
+func (loop *loopBlockT) unrollByFactor(
+	blocks []*loopBlockT,
+	done util.SetT[*CallNodeT],
+) bool {
 	lambda := loop.Start
 	loopVar := LambdaBinding(lambda)
-	if 0 < len(loop.LoopChildren) || loopVar == nil || len(lambda.Parent().Inputs) != 1 {
+	if 0 < len(loop.LoopChildren) || loopVar == nil ||
+		len(lambda.Parent().Inputs) != 1 {
+
 		return false
 	}
 	tests := loop.findTests()

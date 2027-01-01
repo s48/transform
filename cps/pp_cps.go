@@ -96,7 +96,11 @@ func writeLetStar(call *CallNodeT, indentTo int, writer *PpCpsWriterT) []*CallNo
 // write the variables bound by the continuation and then the primop and
 // non-continuation arguments of the call.
 
-func writeSimpleCall(call *CallNodeT, indentTo int, writer *PpCpsWriterT) []*CallNodeT {
+func writeSimpleCall(
+	call *CallNodeT,
+	indentTo int,
+	writer *PpCpsWriterT,
+) []*CallNodeT {
 	//    fmt.Printf("%d -> %d + 9\n", writer.Column, indentTo)
 	writer.IndentTo(indentTo + 9)
 	if isLetCall(call) {
@@ -235,7 +239,8 @@ func callExtra(call *CallNodeT) string {
 		position := TheFileSet.Position(call.source)
 		if position.IsValid() {
 			filename := path.Base(position.Filename)
-			result += fmt.Sprintf(" %s:%d:%d", filename, position.Line, position.Column)
+			result += fmt.Sprintf(" %s:%d:%d", filename, position.Line,
+				position.Column)
 		}
 	}
 	return result

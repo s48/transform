@@ -229,8 +229,10 @@ func checkLambdas(top *CallNodeT) {
 	for proc, count := range counts {
 		if proc.Lambda.ProcLambdas.Len() != count.procs ||
 			proc.Lambda.JumpLambdas.Len() != count.jumps {
-			fail(proc, fmt.Sprintf("has %d proc and %d jump lambdas in its sets, but %d and %d in it",
-				proc.Lambda.ProcLambdas.Len(), proc.Lambda.JumpLambdas.Len(), count.procs, count.jumps))
+			fail(proc, fmt.Sprintf(
+				"has %d proc and %d jump lambdas in its sets, but %d and %d in it",
+				proc.Lambda.ProcLambdas.Len(), proc.Lambda.JumpLambdas.Len(),
+				count.procs, count.jumps))
 		}
 	}
 }

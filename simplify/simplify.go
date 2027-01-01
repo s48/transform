@@ -340,7 +340,8 @@ func splitLetrec(call *CallNodeT) {
 		func(vart *VariableT) []*VariableT { return refersTo[vart] },
 	)
 	recursive := func(component []*VariableT) bool {
-		return 1 < len(component) || slices.Contains(refersTo[component[0]], component[0])
+		return 1 < len(component) ||
+			slices.Contains(refersTo[component[0]], component[0])
 	}
 	outsideRefs := func(component []*VariableT) []NodeT {
 		refs := []NodeT{}
@@ -353,7 +354,9 @@ func splitLetrec(call *CallNodeT) {
 		}
 		return refs
 	}
-	if len(components) == 1 && recursive(components[0]) && 0 < len(outsideRefs(components[0])) {
+	if len(components) == 1 && recursive(components[0]) &&
+		0 < len(outsideRefs(components[0])) {
+
 		return
 	}
 	for _, component := range components {
@@ -389,7 +392,9 @@ func splitLetrec(call *CallNodeT) {
 // lambdas refer to it, and for each reference to one of the variables,
 // the variable whose lambda it is in, if any.  A reference stays in the
 // same lambda when the lambda is moved.
-func letrecReferences(call *CallNodeT) (map[*VariableT][]*VariableT, map[NodeT]*VariableT) {
+func letrecReferences(
+	call *CallNodeT,
+) (map[*VariableT][]*VariableT, map[NodeT]*VariableT) {
 	lambdaVars := map[NodeT]*VariableT{}
 	for i, vart := range call.Outputs {
 		lambdaVars[call.Inputs[i]] = vart
@@ -528,7 +533,8 @@ func substituteSameArgument(lambda *CallNodeT, i int) {
 		value = vart
 	}
 	if value == nil || value.Binder == nil ||
-		value.Binder == lambda.Parent() || !IsAncestor(lambda.Parent(), value.Binder) {
+		value.Binder == lambda.Parent() ||
+		!IsAncestor(lambda.Parent(), value.Binder) {
 
 		return
 	}
@@ -576,7 +582,9 @@ func removeSelfUpdates(lambda *CallNodeT, i int) {
 	for 0 < len(calls) {
 		remaining := []*CallNodeT{}
 		for _, call := range calls {
-			if Every(func(vart *VariableT) bool { return len(vart.Refs) == 0 }, call.Outputs) {
+			if Every(func(vart *VariableT) bool { return len(vart.Refs) == 0 },
+				call.Outputs) {
+
 				RemoveCall(call)
 			} else {
 				remaining = append(remaining, call)
@@ -635,7 +643,9 @@ func SimplifyMakeCell(call *CallNodeT) {
 		panic("cell is never set")
 	}
 	cellSetCall.Parent().SetFlag(1)
-	inScope := Every(func(ref *ReferenceNodeT) bool { return HasMarkedAncestor(ref) },
+	inScope := Every(func(ref *ReferenceNodeT) bool {
+		return HasMarkedAncestor(ref)
+	},
 		cellVar.Refs)
 	cellSetCall.Parent().SetFlag(0)
 	if inScope {

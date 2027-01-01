@@ -71,7 +71,11 @@ type FrontEndT struct {
 }
 
 // 'parts' gives the parts of a value of a type (see FrontEndT.parts).
-func MakeFrontEnd(builtinPackages []string, buildTags []string, parts func(types.Type) []types.Type) *FrontEndT {
+func MakeFrontEnd(
+	builtinPackages []string,
+	buildTags []string,
+	parts func(types.Type) []types.Type,
+) *FrontEndT {
 	buildContext := build.Default
 	buildContext.BuildTags = buildTags
 	return &FrontEndT{
@@ -186,14 +190,20 @@ func (frontEnd *FrontEndT) loadImports(buildPkg *build.Package) {
 	}
 }
 
-func (frontEnd *FrontEndT) FindPackage(packagePath string, sourceDir string) *PackageT {
+func (frontEnd *FrontEndT) FindPackage(
+	packagePath string,
+	sourceDir string,
+) *PackageT {
 	return frontEnd.packageMap[packagePath+"#"+sourceDir]
 }
 
 // Returns the source directory for the package and the package
 // itself, if we have it.
 
-func (frontEnd *FrontEndT) findImportPackage(packagePath string, importDir string) (string, *PackageT) {
+func (frontEnd *FrontEndT) findImportPackage(
+	packagePath string,
+	importDir string,
+) (string, *PackageT) {
 	name := path.Base(packagePath)
 	substitute, isSubstitute := frontEnd.substitutes[packagePath]
 	if isSubstitute {
@@ -204,7 +214,8 @@ func (frontEnd *FrontEndT) findImportPackage(packagePath string, importDir strin
 	context.Dir = importDir
 	dirPkg, err := context.Import(packagePath, importDir, build.FindOnly)
 	if err != nil {
-		panic(fmt.Sprintf("Could not find package '%s' imported from '%s'", packagePath, importDir))
+		panic(fmt.Sprintf("Could not find package '%s' imported from '%s'",
+			packagePath, importDir))
 	}
 	return dirPkg.Dir, frontEnd.packageMap[name+"#"+dirPkg.Dir]
 }
@@ -230,7 +241,8 @@ func (frontEnd *FrontEndT) ImportFrom(path string,
 	} else if frontEnd.builtinDirs.Contains(importDir) {
 		return frontEnd.defaultImporter.ImportFrom(path, importDir, mode)
 	}
-	panic(fmt.Sprintf("No package loaded for '%s' imported from '%s'", path, importDir))
+	panic(fmt.Sprintf("No package loaded for '%s' imported from '%s'", path,
+		importDir))
 }
 
 //----------------------------------------------------------------
@@ -289,7 +301,8 @@ func (frontEnd *FrontEndT) typeCheckPackage(pkg *PackageT, conf *types.Config) {
 		}
 	}
 	typesPackage, err :=
-		conf.Check(pkg.PackagePath, frontEnd.FileSet, pkg.AstFiles, frontEnd.TypesInfo)
+		conf.Check(pkg.PackagePath, frontEnd.FileSet, pkg.AstFiles,
+			frontEnd.TypesInfo)
 	if err != nil {
 		panic(err)
 	}
@@ -335,7 +348,8 @@ func (frontEnd *FrontEndT) processPackageDecl(rawDecl ast.Decl, isImported bool)
 		// A package can have several 'init' functions.  They are
 		// numbered in the order they are declared, as Go's linker does.
 		if decl.Recv == nil && decl.Name.Name == "init" {
-			PackageBinding(vart).Name = fmt.Sprintf("init.%d", len(frontEnd.initFuncVars))
+			PackageBinding(vart).Name = fmt.Sprintf("init.%d",
+				len(frontEnd.initFuncVars))
 			frontEnd.initFuncVars = append(frontEnd.initFuncVars, vart)
 		}
 		frontEnd.packageFuncVars = append(frontEnd.packageFuncVars, vart)
@@ -575,7 +589,10 @@ func (frontEnd *FrontEndT) ConvertFuncs(
 }
 
 // Convert a FuncDecl into CPS.
-func (frontEnd *FrontEndT) convertFunc(funcDecl *ast.FuncDecl, env *envT) *CallNodeT {
+func (frontEnd *FrontEndT) convertFunc(
+	funcDecl *ast.FuncDecl,
+	env *envT,
+) *CallNodeT {
 	funcType := frontEnd.TypesInfo.Defs[funcDecl.Name].Type()
 	name := funcDecl.Name.Name
 	if funcDecl.Recv != nil {

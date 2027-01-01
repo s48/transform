@@ -26,10 +26,11 @@ type LhsT interface {
 }
 
 // I know of four kinds of LHS expressions: identifiers, index
-// expressions (x[y]), star expressions (*x), and field selectors (x.f).  For identifiers if
-// newOkay is true this is a definition and a new variable can be created
-// (I suspect this is a must).  Index expressions can be for arrays,
-// slices, strings, and maps.  So far we only handle slices and arrays.
+// expressions (x[y]), star expressions (*x), and field selectors (x.f).
+// For identifiers if newOkay is true this is a definition and a new
+// variable can be created (I suspect this is a must).  Index expressions
+// can be for arrays, slices, strings, and maps.  So far we only handle
+// slices and arrays.
 
 func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 	astNode = ast.Unparen(astNode) // remove any parens
@@ -77,7 +78,8 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 			// A string's bytes are indexed like a slice's elements.  The
 			// type checker has made sure that they are only read.
 			if xType.Info()&types.IsString == 0 {
-				panic(fmt.Sprintf("indexing a %s is not supported at %s", xType, source(astNode.Pos())))
+				panic(fmt.Sprintf("indexing a %s is not supported at %s", xType,
+					source(astNode.Pos())))
 			}
 			indexPrimop = "sliceIndex"
 			elemType = types.Typ[types.Byte]
@@ -95,9 +97,11 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 			pointerType = elemType
 		}
 		pointerVar := MakeVariable("v", pointerType)
-		calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar}, append(xValue, args[1].single())...)
+		calls.AddPrimopVarsCall(indexPrimop, []*VariableT{pointerVar},
+			append(xValue, args[1].single())...)
 		calls.SetLastSource(x.Lbrack)
-		return &PointerLhsT{env, readPrimop, "pointerSet", pointerVar, x.Lbrack, false}
+		return &PointerLhsT{env, readPrimop, "pointerSet", pointerVar,
+			x.Lbrack, false}
 	case *ast.SelectorExpr:
 		if isQualifiedIdent(x, env) {
 			// A variable of another package.
@@ -117,7 +121,8 @@ func cpsLhs(astNode ast.Expr, newOkay bool, env *envT, calls *CallsT) LhsT {
 		}
 		pointerVar := MakeVariable("v", pointerType)
 		calls.BuildVarCall("let", pointerVar, pointer)
-		return &PointerLhsT{env, "pointerRef", "pointerSet", pointerVar, x.Star, false}
+		return &PointerLhsT{env, "pointerRef", "pointerSet", pointerVar,
+			x.Star, false}
 	default:
 		panic(fmt.Sprintf("unrecognized LHS %T %+v", astNode, astNode))
 	}
@@ -134,12 +139,20 @@ func cpsFieldLhs(x *ast.SelectorExpr, env *envT, calls *CallsT) LhsT {
 		panic(fmt.Sprintf("unsupported selector expression at %s", source(x.Pos())))
 	}
 	value := cpsArguments([]ast.Expr{x.X}, env, calls)[0].single()
-	return cpsFieldPath(env, value, env.frontEnd.TypesInfo.Types[x.X].Type, selection.Index(), x.Sel.Pos(), calls)
+	return cpsFieldPath(env, value, env.frontEnd.TypesInfo.Types[x.X].Type,
+		selection.Index(), x.Sel.Pos(), calls)
 }
 
 // The L-value at the end of a path of field indexes starting from
 // 'value', of type 'typ'.
-func cpsFieldPath(env *envT, value NodeT, typ types.Type, path []int, pos token.Pos, calls *CallsT) LhsT {
+func cpsFieldPath(
+	env *envT,
+	value NodeT,
+	typ types.Type,
+	path []int,
+	pos token.Pos,
+	calls *CallsT,
+) LhsT {
 	for i, fieldIndex := range path {
 		pointer, isPointer := typ.Underlying().(*types.Pointer)
 		if isPointer {
@@ -169,20 +182,33 @@ func cpsFieldPath(env *envT, value NodeT, typ types.Type, path []int, pos token.
 }
 
 // The location of the package variable 'vart'.
-func packageVarLhs(env *envT, vart *VariableT, pos token.Pos, calls *CallsT) *PointerLhsT {
+func packageVarLhs(
+	env *envT,
+	vart *VariableT,
+	pos token.Pos,
+	calls *CallsT,
+) *PointerLhsT {
 	if isAggregateType(vart.Type) {
 		address := calls.BuildCall("packageAddress", vart.Name, vart.Type, vart)
 		calls.SetLastSource(pos)
 		return &PointerLhsT{env, "", "", address, pos, false}
 	}
-	address := calls.BuildCall("packageAddress", vart.Name, types.NewPointer(vart.Type), vart)
+	address := calls.BuildCall("packageAddress", vart.Name,
+		types.NewPointer(vart.Type), vart)
 	calls.SetLastSource(pos)
 	return &PointerLhsT{env, "pointerRef", "pointerSet", address, pos, false}
 }
 
-func assignCells(lhss []ast.Expr, values []valueT, newOkay bool, env *envT, calls *CallsT) {
+func assignCells(
+	lhss []ast.Expr,
+	values []valueT,
+	newOkay bool,
+	env *envT,
+	calls *CallsT,
+) {
 	if len(lhss) != len(values) {
-		panic(fmt.Sprintf("wrong number of values in assignment %d != %d", len(lhss), len(values)))
+		panic(fmt.Sprintf("wrong number of values in assignment %d != %d", len(lhss),
+			len(values)))
 	}
 	for i, lhs := range lhss {
 		switch x := lhs.(type) {
@@ -281,7 +307,8 @@ func (lhs *PointerLhsT) write(value valueT, calls *CallsT) {
 			return
 		}
 	}
-	calls.BuildNoOutputCall(lhs.writePrimop, append([]any{lhs.pointer}, anyNodes(value)...)...)
+	calls.BuildNoOutputCall(lhs.writePrimop,
+		append([]any{lhs.pointer}, anyNodes(value)...)...)
 }
 
 // Arrays and structs.  Slices and strings are not aggregates: a value

@@ -166,7 +166,11 @@ func (context *ContextT) undo(mark int) {
 // in either order, and y < x being true makes x < y false.  A test of
 // two values that are literals, or variables known to equal literals,
 // is decided by comparing the literals.
-func (context *ContextT) lookup(tok token.Token, x NodeT, y NodeT) (holds bool, known bool) {
+func (context *ContextT) lookup(
+	tok token.Token,
+	x NodeT,
+	y NodeT,
+) (holds bool, known bool) {
 	if tok != token.IF {
 		xValue, xKnown := context.literalValue(x)
 		yValue, yKnown := context.literalValue(y)

@@ -74,10 +74,12 @@ func (block *regBlockT) addTestCall(
 	var inputSpecs, outputSpecs []*cps.RegUseSpecT
 	for _, vart := range inputs {
 		call.Inputs = append(call.Inputs, &cps.ReferenceNodeT{Variable: vart})
-		inputSpecs = append(inputSpecs, &cps.RegUseSpecT{PhaseOffset: inputPhase, Class: class})
+		inputSpecs = append(inputSpecs,
+			&cps.RegUseSpecT{PhaseOffset: inputPhase, Class: class})
 	}
 	for range outputs {
-		outputSpecs = append(outputSpecs, &cps.RegUseSpecT{PhaseOffset: outputPhase, Class: class})
+		outputSpecs = append(outputSpecs,
+			&cps.RegUseSpecT{PhaseOffset: outputPhase, Class: class})
 	}
 	call.Block = block
 	if block.Start == nil {
@@ -188,7 +190,8 @@ func TestFindLiveRangesBranches(t *testing.T) {
 			intervals(1, 7), map[int]int{2: 1, 4: 1}},
 		{"use on one side and after", [][]int{{1, 2}, {3}, {3}, {}}, []int{1, 3},
 			intervals(1, 15), map[int]int{2: 2, 4: 1, 8: 1, 12: 1}},
-		{"uses on both sides and after", [][]int{{1, 2}, {3}, {3}, {}}, []int{1, 2, 3},
+		{"uses on both sides and after", [][]int{{1, 2}, {3}, {3}, {}},
+			[]int{1, 2, 3},
 			intervals(1, 15), map[int]int{2: 2, 4: 1, 8: 1, 12: 1}},
 		{"crossed", [][]int{{1, 2}, {3, 4}, {3, 4}, {}, {}}, []int{3, 4},
 			intervals(16, 19, 1, 15), map[int]int{2: 2, 4: 2, 8: 2, 12: 1, 16: 1}},
@@ -258,12 +261,14 @@ func TestFindLiveRangesBranches(t *testing.T) {
 					continue
 				}
 				if 1 < len(link.liveRange.intervals) {
-					t.Errorf("link %d has several intervals %v", link.id, link.liveRange.intervals)
+					t.Errorf("link %d has several intervals %v", link.id,
+						link.liveRange.intervals)
 				}
 				for _, interval := range link.liveRange.intervals {
 					i := interval.start / 4
 					if i != (interval.end-1)/4 {
-						t.Errorf("link %d crosses a block boundary: %v", link.id, interval)
+						t.Errorf("link %d crosses a block boundary: %v", link.id,
+							interval)
 					}
 					// X is live at the end of every previous block.
 					if interval.start == blocks[i].startIndex &&
@@ -301,7 +306,12 @@ func (block *regBlockT) makeTestJump(target *regBlockT) {
 }
 
 // Check that the links for the arguments are connected to the one for 'output'.
-func expectJumpStarts(t *testing.T, block *regBlockT, output *cps.VariableT, arguments ...*linkT) {
+func expectJumpStarts(
+	t *testing.T,
+	block *regBlockT,
+	output *cps.VariableT,
+	arguments ...*linkT,
+) {
 	t.Helper()
 	link := block.liveLinks[output].link
 	if !slices.Equal(link.starts, arguments) {
@@ -324,18 +334,26 @@ func TestConnectJump(t *testing.T) {
 	unused := &cps.VariableT{Name: "unused", Id: 4}
 
 	entry := makeRegBlock()
-	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{a}, cps.LateRegUse)       // 0, 1
-	entry.addTestCall([]*cps.VariableT{a, a, a}, cps.EarlyRegUse, nil, cps.LateRegUse) // 2, 3
+	// 0, 1
+	entry.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{a}, cps.LateRegUse)
+	// 2, 3
+	entry.addTestCall([]*cps.VariableT{a, a, a}, cps.EarlyRegUse, nil,
+		cps.LateRegUse)
 	loop := makeRegBlock()
 	loop.startIndex = entry.endIndex
-	loop.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{p, q, unused}, cps.EarlyRegUse) // 4, 5
-	loop.addTestCall([]*cps.VariableT{p}, cps.EarlyRegUse, nil, cps.LateRegUse)             // 6, 7
+	// 4, 5
+	loop.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{p, q, unused},
+		cps.EarlyRegUse)
+	// 6, 7
+	loop.addTestCall([]*cps.VariableT{p}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	back := makeRegBlock()
 	back.startIndex = loop.endIndex
-	back.addTestCall([]*cps.VariableT{q, p, p}, cps.EarlyRegUse, nil, cps.LateRegUse) // 8, 9
+	// 8, 9
+	back.addTestCall([]*cps.VariableT{q, p, p}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	exit := makeRegBlock()
 	exit.startIndex = back.endIndex
-	exit.addTestCall([]*cps.VariableT{q}, cps.EarlyRegUse, nil, cps.LateRegUse) // 10, 11
+	// 10, 11
+	exit.addTestCall([]*cps.VariableT{q}, cps.EarlyRegUse, nil, cps.LateRegUse)
 
 	loop.AddNext(back)
 	loop.AddNext(exit)

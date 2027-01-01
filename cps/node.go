@@ -175,25 +175,35 @@ type NodeBaseT struct {
 	source     token.Pos
 }
 
-func (node *NodeBaseT) IsSimplified() bool                { return node.simplified }
-func (node *NodeBaseT) SetIsSimplified(isSimplified bool) { node.simplified = isSimplified }
-func (node *NodeBaseT) Flag() int                         { return node.flag }
-func (node *NodeBaseT) SetFlag(flag int)                  { node.flag = flag }
-func (node *NodeBaseT) Parent() *CallNodeT                { return node.parent }
-func (node *NodeBaseT) SetParent(parent *CallNodeT)       { node.parent = parent }
-func (node *NodeBaseT) Index() int                        { return node.index }
-func (node *NodeBaseT) SetIndex(index int)                { node.index = index }
-func (node *NodeBaseT) Source() token.Pos                 { return node.source }
-func (node *NodeBaseT) SetSource(source token.Pos)        { node.source = source }
+func (node *NodeBaseT) IsSimplified() bool { return node.simplified }
+func (node *NodeBaseT) SetIsSimplified(isSimplified bool) {
+	node.simplified = isSimplified
+}
+func (node *NodeBaseT) Flag() int                   { return node.flag }
+func (node *NodeBaseT) SetFlag(flag int)            { node.flag = flag }
+func (node *NodeBaseT) Parent() *CallNodeT          { return node.parent }
+func (node *NodeBaseT) SetParent(parent *CallNodeT) { node.parent = parent }
+func (node *NodeBaseT) Index() int                  { return node.index }
+func (node *NodeBaseT) SetIndex(index int)          { node.index = index }
+func (node *NodeBaseT) Source() token.Pos           { return node.source }
+func (node *NodeBaseT) SetSource(source token.Pos)  { node.source = source }
 
-func IsLiteralNode(node NodeT) bool   { return node != nil && node.NodeType() == LiteralNode }
-func IsReferenceNode(node NodeT) bool { return node != nil && node.NodeType() == ReferenceNode }
-func IsCallNode(node NodeT) bool      { return node != nil && node.NodeType() == CallNode }
+func IsLiteralNode(node NodeT) bool {
+	return node != nil && node.NodeType() == LiteralNode
+}
+func IsReferenceNode(node NodeT) bool {
+	return node != nil && node.NodeType() == ReferenceNode
+}
+func IsCallNode(node NodeT) bool {
+	return node != nil && node.NodeType() == CallNode
+}
 func IsJumpLambdaNode(node NodeT) bool {
-	return node != nil && node.NodeType() == CallNode && node.(*CallNodeT).CallType == JumpLambda
+	return node != nil && node.NodeType() == CallNode &&
+		node.(*CallNodeT).CallType == JumpLambda
 }
 func IsProcLambdaNode(node NodeT) bool {
-	return node != nil && node.NodeType() == CallNode && node.(*CallNodeT).CallType == ProcLambda
+	return node != nil && node.NodeType() == CallNode &&
+		node.(*CallNodeT).CallType == ProcLambda
 }
 
 func IsNil(node NodeT) bool {
@@ -253,7 +263,8 @@ func MakeLiteral(value any, typ types.Type) *LiteralNodeT {
 	// (there doesn't seem to be a way to recover an 'unknown' value
 	// from a constant.Value).
 	if value != nil && v.ExactString() == "unknown" {
-		panic(fmt.Sprintf("MakeLiteral got unknown value with type '%s' '%T'", typ, value))
+		panic(fmt.Sprintf("MakeLiteral got unknown value with type '%s' '%T'",
+			typ, value))
 	}
 	if typ == nil {
 		panic(fmt.Sprintf("MakeLiteral got nil type '%T'", value))
@@ -312,7 +323,9 @@ type CallNodeT struct {
 	Outputs  []*VariableT
 	Next     []*CallNodeT // calls that immediately follow this one
 
-	Block BasicBlockT // the block the call is in, from the last analysis to find them (see FindBasicBlocks)
+	// the block the call is in, from the last analysis to find them (see
+	// FindBasicBlocks)
+	Block BasicBlockT
 
 	Lambda *LambdaT // where a proc or jump lambda is, nil for a call exit
 
@@ -445,7 +458,8 @@ func MakeVariable(name string, typ types.Type, source ...token.Pos) *VariableT {
 	if 0 < len(source) {
 		src = source[0]
 	}
-	return &VariableT{Name: name, Id: id, Type: typ, Source: src, Flags: map[string]any{}}
+	return &VariableT{Name: name, Id: id, Type: typ, Source: src,
+		Flags: map[string]any{}}
 }
 
 // A 'cell' variable is one that holds the value of a variable in
@@ -475,7 +489,8 @@ func CellContentsType(cellVar *VariableT) types.Type {
 func CopyVariable(vart *VariableT) *VariableT {
 	id := NextVariableId
 	NextVariableId += 1
-	return &VariableT{Name: vart.Name, Id: id, Type: vart.Type, Source: vart.Source, Flags: maps.Clone(vart.Flags)}
+	return &VariableT{Name: vart.Name, Id: id, Type: vart.Type, Source: vart.Source,
+		Flags: maps.Clone(vart.Flags)}
 }
 
 // Safety checking.
@@ -638,7 +653,8 @@ func CheckNode(topCall *CallNodeT) {
 			}
 			for i, next := range node.Next {
 				if next == nil {
-					fmt.Printf("call %s:%d next is nil: %+v\n", node.Name, node.Id, node)
+					fmt.Printf("call %s:%d next is nil: %+v\n", node.Name,
+						node.Id, node)
 					PpCps(node)
 					panic("nil Next call")
 				}
@@ -661,7 +677,8 @@ func CheckNode(topCall *CallNodeT) {
 			}
 		case *LiteralNodeT:
 			if node.Type == nil {
-				panic(fmt.Sprintf("CheckNode: literal has nil type: '%s'\n", node.Value.ExactString()))
+				panic(fmt.Sprintf("CheckNode: literal has nil type: '%s'\n",
+					node.Value.ExactString()))
 			}
 		case *ReferenceNodeT:
 			vart := node.Variable
@@ -674,7 +691,8 @@ func CheckNode(topCall *CallNodeT) {
 			}
 			count, found := refs[vart]
 			if !found {
-				panic(fmt.Sprintf("%s_%d referenced out of scope", vart.Name, vart.Id))
+				panic(fmt.Sprintf("%s_%d referenced out of scope", vart.Name,
+					vart.Id))
 			}
 			refs[vart] = count + 1
 		}

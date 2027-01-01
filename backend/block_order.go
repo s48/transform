@@ -177,9 +177,10 @@ func orderByCounts[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
 		return block == entry || !(block.size == 0 && block.hasJump)
 	}
 	labeled := slices.Clone(blocks)
-	labeled = append(labeled[:1], slices.DeleteFunc(labeled[1:], func(block *CodeBlockT[T]) bool {
-		return !isLabeled(block)
-	})...)
+	labeled = append(labeled[:1],
+		slices.DeleteFunc(labeled[1:], func(block *CodeBlockT[T]) bool {
+			return !isLabeled(block)
+		})...)
 
 	// The blocks that could follow 'from', saving 'weight' jumps and
 	// branches.  Only one of them can follow it.
@@ -201,9 +202,10 @@ func orderByCounts[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
 		if block.hasBranch {
 			weight = block.End.Next[1].Block.(*CodeBlockT[T]).Count
 		}
-		targets := slices.DeleteFunc(successors(block), func(target *CodeBlockT[T]) bool {
-			return target == block
-		})
+		targets := slices.DeleteFunc(successors(block),
+			func(target *CodeBlockT[T]) bool {
+				return target == block
+			})
 		if 0 < len(targets) {
 			edges = append(edges, edgeT{block, targets, weight})
 		}
@@ -231,7 +233,8 @@ func orderByCounts[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
 		fromChain := chains[from]
 		toChain := chains[to]
 		return fromChain != toChain && to != entry &&
-			fromChain.blocks[len(fromChain.blocks)-1] == from && toChain.blocks[0] == to
+			fromChain.blocks[len(fromChain.blocks)-1] == from &&
+			toChain.blocks[0] == to
 	}
 	// The largest saving that a later edge in 'edges' than the one at
 	// 'index' could have by having 'to' follow another block.
@@ -269,7 +272,8 @@ func orderByCounts[T any](blocks []*CodeBlockT[T]) []*CodeBlockT[T] {
 			others = append(others, chain)
 		}
 	}
-	slices.SortStableFunc(others, func(x, y *chainT) int { return cmp.Compare(y.count, x.count) })
+	slices.SortStableFunc(others,
+		func(x, y *chainT) int { return cmp.Compare(y.count, x.count) })
 	order := slices.Clone(chains[entry].blocks)
 	for _, chain := range others {
 		order = append(order, chain.blocks...)

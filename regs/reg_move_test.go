@@ -31,7 +31,8 @@ func TestMovesRandom(t *testing.T) {
 					chain := link.starts[0].chain
 					chain.addLink(link)
 					alloc.unchainedLinks.Remove(link)
-					chain.allowed &= alloc.allowedRegisters(&link.liveRange, testClass)
+					chain.allowed &= alloc.allowedRegisters(&link.liveRange,
+						testClass)
 					continue
 				}
 				chain := newChain(link, testClass)
@@ -175,7 +176,8 @@ func TestSpillAroundLoop(t *testing.T) {
 	}
 	slot := RegLocationT{}
 	store := RegMoveT{RegLocationT{Register: Register(a)}, slot}
-	load := RegMoveT{slot, RegLocationT{Register: ReferenceRegister(q, exit.End.Inputs[0])}}
+	load := RegMoveT{slot,
+		RegLocationT{Register: ReferenceRegister(q, exit.End.Inputs[0])}}
 	for _, block := range blocks {
 		for i, call := range block.calls {
 			moves := regMoves[call]
@@ -282,7 +284,8 @@ func TestFixedRegisters(t *testing.T) {
 	block := makeRegBlock()
 	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x}, cps.LateRegUse)
 	setTestFixed(block.outputSpecs[0])
-	block.addTestCall([]*cps.VariableT{x}, cps.EarlyRegUse, []*cps.VariableT{y}, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{x}, cps.EarlyRegUse, []*cps.VariableT{y},
+		cps.LateRegUse)
 	setTestFixed(block.inputSpecs[1])
 	setTestFixed(block.outputSpecs[1])
 	block.End.Primop = testCallPrimopT{}
@@ -295,7 +298,8 @@ func TestFixedRegisters(t *testing.T) {
 	xRegister := RegLocationT{Register: ReferenceRegister(x, calls[2].Inputs[0])}
 	yRegister := RegLocationT{Register: ReferenceRegister(y, calls[2].Inputs[1])}
 	expected := map[*cps.CallNodeT]RegMovesT{
-		calls[1]: {Before: []RegMoveT{{fixed, xRegister}}, At: []RegMoveT{{xRegister, fixed}}},
+		calls[1]: {Before: []RegMoveT{{fixed, xRegister}},
+			At: []RegMoveT{{xRegister, fixed}}},
 		calls[2]: {Before: []RegMoveT{{fixed, yRegister}}},
 	}
 	for _, call := range calls {
@@ -303,7 +307,9 @@ func TestFixedRegisters(t *testing.T) {
 		if moves == nil {
 			moves = &RegMovesT{}
 		}
-		if !slices.Equal(moves.Before, expected[call].Before) || !slices.Equal(moves.At, expected[call].At) {
+		if !slices.Equal(moves.Before, expected[call].Before) ||
+			!slices.Equal(moves.At, expected[call].At) {
+
 			t.Errorf("wrong moves %v", *moves)
 		}
 	}
@@ -342,7 +348,8 @@ func TestFixedPreference(t *testing.T) {
 	x, y, z := vars[0], vars[1], vars[2]
 	block := makeRegBlock()
 	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y}, cps.LateRegUse)
-	block.addTestCall([]*cps.VariableT{y, x}, cps.EarlyRegUse, []*cps.VariableT{z}, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{y, x}, cps.EarlyRegUse, []*cps.VariableT{z},
+		cps.LateRegUse)
 	setTestFixed(block.inputSpecs[1])
 	setTestFixed(block.outputSpecs[1])
 	block.End.Primop = testCallPrimopT{}
@@ -355,8 +362,10 @@ func TestFixedPreference(t *testing.T) {
 			t.Errorf("unexpected moves at %v: %v", call, *moves)
 		}
 	}
-	if Register(x) != testFixedRegisters[1] || Register(y) != testFixedRegisters[0] ||
+	if Register(x) != testFixedRegisters[1] ||
+		Register(y) != testFixedRegisters[0] ||
 		ReferenceRegister(z, block.End.Inputs[0]) != testFixedRegisters[0] {
+
 		t.Errorf("values are not in their fixed registers")
 	}
 	simulate(t, rand.New(rand.NewSource(1)), block, regMoves, 1)
@@ -378,13 +387,15 @@ func TestPreferencePrecedence(t *testing.T) {
 		}
 		all := testClass.NewRegisterSet()
 		a.Register = chooseRegister(a, all, preferences)
-		b.Register = chooseRegister(b, testClass.RemoveRegister(all, a.Register), preferences)
+		b.Register = chooseRegister(b, testClass.RemoveRegister(all, a.Register),
+			preferences)
 		winner := a
 		if weights[0] < weights[1] {
 			winner = b
 		}
 		if winner.Register != r1 || a.Register == b.Register {
-			t.Errorf("weights %v: a got %s and b got %s", weights, a.Register, b.Register)
+			t.Errorf("weights %v: a got %s and b got %s", weights, a.Register,
+				b.Register)
 		}
 	}
 }
@@ -439,7 +450,8 @@ func TestInputsLiveAfter(t *testing.T) {
 	x, y, z := vars[0], vars[1], vars[2]
 	block := makeRegBlock()
 	block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y}, cps.LateRegUse)
-	block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse, []*cps.VariableT{z}, cps.LateRegUse)
+	block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse, []*cps.VariableT{z},
+		cps.LateRegUse)
 	block.addTestCall([]*cps.VariableT{z, x}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	block.addTestCall([]*cps.VariableT{y}, cps.EarlyRegUse, nil, cps.LateRegUse)
 	alloc := allocateTestBlocks([]*regBlockT{block})
@@ -504,12 +516,15 @@ func TestFixedRegisterRules(t *testing.T) {
 		setup   func(block *regBlockT)
 	}{
 		{"mixed inputs", "both fixed and non-fixed", func(block *regBlockT) {
-			block.inputSpecs[1][0] = &cps.RegUseSpecT{PhaseOffset: cps.EarlyRegUse, Class: testClass,
+			block.inputSpecs[1][0] = &cps.RegUseSpecT{PhaseOffset: cps.EarlyRegUse,
+				Class: testClass,
 				Fixed: testFixedRegisters[0]}
 			block.End.Primop = testCallPrimopT{}
 		}},
-		{"unclobbered input", "of a fixed input", func(block *regBlockT) { setTestFixed(block.inputSpecs[1]) }},
-		{"unclobbered output", "of a fixed output", func(block *regBlockT) { setTestFixed(block.outputSpecs[1]) }},
+		{"unclobbered input", "of a fixed input",
+			func(block *regBlockT) { setTestFixed(block.inputSpecs[1]) }},
+		{"unclobbered output", "of a fixed output",
+			func(block *regBlockT) { setTestFixed(block.outputSpecs[1]) }},
 		{"early output", "early fixed output", func(block *regBlockT) {
 			setTestFixed(block.outputSpecs[1])
 			block.outputSpecs[1][0].PhaseOffset = cps.EarlyRegUse
@@ -522,10 +537,13 @@ func TestFixedRegisterRules(t *testing.T) {
 			vars := testVars("x y z")
 			x, y, z := vars[0], vars[1], vars[2]
 			block := makeRegBlock()
-			block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y}, cps.LateRegUse)
-			block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse, []*cps.VariableT{z}, cps.LateRegUse)
+			block.addTestCall(nil, cps.EarlyRegUse, []*cps.VariableT{x, y},
+				cps.LateRegUse)
+			block.addTestCall([]*cps.VariableT{x, y}, cps.EarlyRegUse,
+				[]*cps.VariableT{z}, cps.LateRegUse)
 			test.setup(block)
-			block.addTestCall([]*cps.VariableT{x, y, z}, cps.EarlyRegUse, nil, cps.LateRegUse)
+			block.addTestCall([]*cps.VariableT{x, y, z}, cps.EarlyRegUse, nil,
+				cps.LateRegUse)
 			defer func() {
 				message, _ := recover().(string)
 				if !strings.Contains(message, test.message) {

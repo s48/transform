@@ -128,7 +128,8 @@ func (loop *loopBlockT) unroll(blocks []*loopBlockT, mayGrow bool) bool {
 				ReplaceInput(ref, MakeReferenceNode(next))
 			}
 		}
-		Substitute(copied.Outputs[counter.index], MakeLiteral(value, counter.typ), false)
+		Substitute(copied.Outputs[counter.index],
+			MakeLiteral(value, counter.typ), false)
 		next = MakeVariable(lambda.Name, nil)
 		bindLambda(next, copied, letrec)
 	}
@@ -245,7 +246,8 @@ func (loop *loopBlockT) findExits(blocks []*loopBlockT) [][]*CallNodeT {
 			if start != parent.Inputs[0] {
 				continue
 			}
-			exit = Map(func(input NodeT) *CallNodeT { return input.(*CallNodeT) }, parent.Inputs)
+			exit = Map(func(input NodeT) *CallNodeT { return input.(*CallNodeT) },
+				parent.Inputs)
 		}
 		exits = append(exits, exit)
 	}

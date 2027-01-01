@@ -194,7 +194,9 @@ func (loop *loopBlockT) rotate() *CallNodeT {
 func (loop *loopBlockT) leaveIndex() int {
 	// The header's Next blocks are those of the test's arms, in the same
 	// order.
-	if len(loop.End.Next) != 2 || IsInLoop(loop.Next[0], loop) == IsInLoop(loop.Next[1], loop) {
+	if len(loop.End.Next) != 2 ||
+		IsInLoop(loop.Next[0], loop) == IsInLoop(loop.Next[1], loop) {
+
 		return -1
 	}
 	if IsInLoop(loop.Next[0], loop) {
