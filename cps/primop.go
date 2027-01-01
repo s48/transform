@@ -321,6 +321,15 @@ type ClobbersRegistersT interface {
 	ClobberedRegisters(call *CallNodeT) []RegisterT
 }
 
+// Primops whose instructions change the register that has one of a call's
+// inputs, leaving their output there, implement this.  The input has to be
+// copied first if its value is used again or if the output is in some other
+// register, so the allocator puts the two in the same register if it can.
+type UpdatesInputT interface {
+	// The index of the input that is changed into the call's only output.
+	UpdatedInput(call *CallNodeT) int
+}
+
 // All of the class's registers.
 func (class *RegisterClassT) NewRegisterSet() RegisterSetT {
 	return RegisterSetT((uint64(1) << len(class.Registers)) - 1)

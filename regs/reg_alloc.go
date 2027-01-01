@@ -256,7 +256,10 @@ type linkT struct {
 	// them.  A value that starts in a fixed register has a source link.  A
 	// link with fixed uses can be the end of a path just as a chain can.
 	fixedUses []fixedUseT
-	searches  []*searchT // searches that may be using this link
+	// Links that hold other values, but that would best be in the same
+	// register as this one (see cps.UpdatesInputT).
+	related  []*linkT
+	searches []*searchT // searches that may be using this link
 	// The number of times that the code that the link covers is executed.
 	count uint64
 }
@@ -745,6 +748,13 @@ func (alloc *allocatorT) findLiveRanges(top *cps.CallNodeT) {
 				link = block.liveLinks[vart].link
 			}
 			cps.Push(&link.fixedUses, fixedUseT{call, fixedRegisters[i]})
+		}
+		updates, isUpdate := call.Primop.(cps.UpdatesInputT)
+		if isUpdate {
+			input := anchors[call.InputVariable(updates.UpdatedInput(call))]
+			output := regAlloc(call.Outputs[0]).definition
+			cps.Push(&input.related, output)
+			cps.Push(&output.related, input)
 		}
 		callIndex -= 1
 		lateIndex -= 2

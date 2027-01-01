@@ -719,17 +719,18 @@ func (alloc *allocatorT) colorChains(class *cps.RegisterClassT) {
 }
 
 // Adds to the chain's entry in 'preferences' the registers of the chains
-// that its links connect to and that already have registers.  Where a link
-// in one chain connects to a link in a chain with a different register the
-// value has to be moved.  Each connection weighs the smaller of the two
-// links' counts, which is the number of times that the move would be
-// executed, as either both links are in the same block or the move is
-// done on the way from one block to the other.
+// that its links connect to, or are related to, and that already have
+// registers.  Where a link in one chain connects to a link in a chain with a
+// different register the value has to be moved, and the same is true of
+// related links.  Each connection weighs the smaller of the two links'
+// counts, which is the number of times that the move would be executed, as
+// either both links are in the same block or the move is done on the way from
+// one block to the other.
 func (chain *chainT) addConnectionPreferences(
 	preferences map[*chainT]map[cps.RegisterT]uint64,
 ) {
 	for _, link := range chain.links {
-		for _, other := range slices.Concat(link.starts, link.ends) {
+		for _, other := range slices.Concat(link.starts, link.ends, link.related) {
 			otherChain := other.chain.root()
 			if otherChain == nil || otherChain == chain ||
 				otherChain.Register == nil {
