@@ -85,7 +85,8 @@ func VectorizeLoops(top *CallNodeT, intType types.Type, uintType types.Type) boo
 		if proc.CallType != ProcLambda {
 			continue
 		}
-		scalars := util.NewSet[*CallNodeT]() // original loops, which aren't to be done again
+		// The original loops, which aren't to be done again.
+		scalars := util.NewSet[*CallNodeT]()
 		for {
 			blocks, headers := FindLoopBlocks(proc, makeLoopBlock)
 			change := false
@@ -150,7 +151,9 @@ type plannedCallT struct {
 // How to vectorize the loop, or nil if it can't be.
 func (loop *loopBlockT) findVectorLoop() *vectorLoopT {
 	lambda := loop.Start
-	if 0 < len(loop.LoopChildren) || LambdaBinding(lambda) == nil || len(lambda.Parent().Inputs) != 1 {
+	if 0 < len(loop.LoopChildren) || LambdaBinding(lambda) == nil ||
+		len(lambda.Parent().Inputs) != 1 {
+
 		return nil
 	}
 	vector := &vectorLoopT{
@@ -164,7 +167,7 @@ func (loop *loopBlockT) findVectorLoop() *vectorLoopT {
 		return nil
 	}
 	vector.test = tests[index]
-	if !(vector.addParameters() && vector.addCalls(lambda.Next[0]) &&
+	if !(vector.planParameters() && vector.planCalls(lambda.Next[0]) &&
 		vector.storeParameterIndex != -1 && vector.removeKnownLoads()) {
 
 		return nil
@@ -174,7 +177,7 @@ func (loop *loopBlockT) findVectorLoop() *vectorLoopT {
 
 // Guesses the statuses of the loop lambda's parameters from what the jump back
 // passes for them.  Returns false if there is one whose status isn't known.
-func (vector *vectorLoopT) addParameters() bool {
+func (vector *vectorLoopT) planParameters() bool {
 	jump := vector.loop.BackEdges[0].End
 	for i, param := range vector.loop.Start.Outputs {
 		base, step, isInt := splitOffset(jump.Inputs[i+1])
@@ -196,17 +199,19 @@ func (vector *vectorLoopT) addParameters() bool {
 //
 // The only conditional that is allowed for now is the one that counts the
 // trips.  The other ones might go different ways for different lanes.
-func (vector *vectorLoopT) addCalls(call *CallNodeT) bool {
+func (vector *vectorLoopT) planCalls(call *CallNodeT) bool {
 	if !IsInLoop(call.Block.(*loopBlockT), vector.loop) {
 		return vector.canLeaveTo(call)
 	}
 	switch len(call.Next) {
 	case 0:
-		return vector.addJump(call)
+		return vector.planJump(call)
 	case 1:
-		return (vector.addStepper(call) || vector.addCall(call)) && vector.addCalls(call.Next[0])
+		return (vector.planStepper(call) ||
+			vector.planCall(call)) &&
+			vector.planCalls(call.Next[0])
 	default:
-		return call == vector.test.call && Every(vector.addCalls, call.Next)
+		return call == vector.test.call && Every(vector.planCalls, call.Next)
 	}
 }
 
@@ -215,7 +220,7 @@ func (vector *vectorLoopT) addCalls(call *CallNodeT) bool {
 // start.  Any other would be to a lambda that is bound in the loop, whose
 // parameters' statuses would come from all of the jumps to it.  Its calls
 // would be gone through once the last of those had been reached.
-func (vector *vectorLoopT) addJump(jump *CallNodeT) bool {
+func (vector *vectorLoopT) planJump(jump *CallNodeT) bool {
 	return CalledLambda(jump) == vector.loop.Start && vector.matchesStart(jump)
 }
 
@@ -233,9 +238,10 @@ func (vector *vectorLoopT) status(node NodeT) VectorStatusT {
 
 // If 'call' adds a parameter's step to it, sets the status of its output.
 // Returns false if it doesn't.
-func (vector *vectorLoopT) addStepper(call *CallNodeT) bool {
+func (vector *vectorLoopT) planStepper(call *CallNodeT) bool {
 	step, isAdded := addedConstant(call)
-	if !(isAdded && vector.status(call.Inputs[0]) == VectorStatusT{Kind: SteppedValue, Step: step}) {
+	stepped := VectorStatusT{Kind: SteppedValue, Step: step}
+	if !(isAdded && vector.status(call.Inputs[0]) == stepped) {
 		return false
 	}
 	vector.statuses[call.Outputs[0]] = VectorStatusT{Kind: NextValue, Step: step}
@@ -245,7 +251,7 @@ func (vector *vectorLoopT) addStepper(call *CallNodeT) bool {
 
 // If 'call' can be vectorized, records how and sets the status of its output.
 // Returns false if it can't be.
-func (vector *vectorLoopT) addCall(call *CallNodeT) bool {
+func (vector *vectorLoopT) planCall(call *CallNodeT) bool {
 	vectorCall := VectorCall(call, Map(vector.status, call.Inputs))
 	if vectorCall == nil {
 		return false
@@ -253,10 +259,14 @@ func (vector *vectorLoopT) addCall(call *CallNodeT) bool {
 	if len(vector.calls) == 0 {
 		vector.elementSize = vectorCall.ElementSize
 		vector.lanes = vectorCall.Lanes
-	} else if !(vectorCall.ElementSize == vector.elementSize && vectorCall.Lanes == vector.lanes) {
+	} else if !(vectorCall.ElementSize == vector.elementSize &&
+		vectorCall.Lanes == vector.lanes) {
+
 		return false
 	}
-	if !(vectorCall.AddressIndex == -1 || vector.addAddress(call, vectorCall.AddressIndex)) {
+	if !(vectorCall.AddressIndex == -1 ||
+		vector.planAddress(call, vectorCall.AddressIndex)) {
+
 		return false
 	}
 	for _, output := range call.Outputs {
@@ -270,7 +280,7 @@ func (vector *vectorLoopT) addCall(call *CallNodeT) bool {
 // those that have been reached.  Returns false if the address isn't a
 // parameter, or if 'call' follows the store, whether it is a load or another
 // store.
-func (vector *vectorLoopT) addAddress(call *CallNodeT, i int) bool {
+func (vector *vectorLoopT) planAddress(call *CallNodeT, i int) bool {
 	index := slices.Index(vector.loop.Start.Outputs, call.InputVariable(i))
 	if index == -1 || vector.storeParameterIndex != -1 {
 		return false
@@ -307,7 +317,8 @@ func (vector *vectorLoopT) matchesStart(jump *CallNodeT) bool {
 			continue
 		}
 		base, _, _ := splitOffset(arg)
-		if !(base == param && vector.status(arg) == VectorStatusT{Kind: NextValue, Step: status.Step}) {
+		next := VectorStatusT{Kind: NextValue, Step: status.Step}
+		if !(base == param && vector.status(arg) == next) {
 			return false
 		}
 	}
@@ -372,7 +383,8 @@ func (vector *vectorLoopT) vectorize(blocks []*loopBlockT) *CallNodeT {
 
 	scalar := CopyNodeTree(lambda).(*CallNodeT)
 	scalarVar := MakeVariable(lambda.Name, nil)
-	ReplaceInput(jumpIn(LambdaBinding(lambda), scalar).Inputs[0], MakeReferenceNode(scalarVar))
+	scalarJump := jumpIn(LambdaBinding(lambda), scalar)
+	ReplaceInput(scalarJump.Inputs[0], MakeReferenceNode(scalarVar))
 	letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{scalarVar})
 	letrec.Inputs = make([]NodeT, 1)
 	InsertCallParent(lambda.Parent(), letrec)
@@ -445,7 +457,8 @@ func (vector *vectorLoopT) enter(jump *CallNodeT, scalarVar *VariableT) {
 		inputs := make([]NodeT, 2)
 		inputs[test.testedIndex] = first
 		inputs[1-test.testedIndex] = CopyNodeTree(test.limit())
-		insertTest(jump, MakeCall(test.call.Primop, nil, inputs...), test.armIndex, toScalar)
+		isOneTrip := MakeCall(test.call.Primop, nil, inputs...)
+		insertTest(jump, isOneTrip, test.armIndex, toScalar)
 		addJumpInput(jump, vector.countTrips(jump, first))
 	}
 	// The store must not be ahead of any load by from one byte to one less
@@ -453,9 +466,11 @@ func (vector *vectorLoopT) enter(jump *CallNodeT, scalarVar *VariableT) {
 	// comparing it unsigned does both ends of that at once.
 	for _, load := range vector.loadParameterIndexes {
 		ahead := insertCall(jump, "pointerDifference", "ahead", vector.uintType,
-			CopyNodeTree(jump.Inputs[vector.storeParameterIndex+1]), CopyNodeTree(jump.Inputs[load+1]))
+			CopyNodeTree(jump.Inputs[vector.storeParameterIndex+1]),
+			CopyNodeTree(jump.Inputs[load+1]))
 		less := insertCall(jump, "-", "ahead", vector.uintType,
-			MakeReferenceNode(ahead), MakeLiteral(constant.MakeInt64(1), vector.uintType))
+			MakeReferenceNode(ahead),
+			MakeLiteral(constant.MakeInt64(1), vector.uintType))
 		conflicts := MakeCall(test.call.Primop, nil,
 			MakeReferenceNode(less),
 			MakeLiteral(constant.MakeInt64(vector.vectorSize()-1), vector.uintType))
@@ -506,7 +521,8 @@ func (vector *vectorLoopT) countTrips(jump *CallNodeT, first NodeT) NodeT {
 		MakeReferenceNode(span), vector.makeInt(2*size-1))
 	if size != 1 {
 		trips = insertCall(jump, ">>", "trips", vector.intType,
-			MakeReferenceNode(trips), vector.makeInt(int64(bits.TrailingZeros64(uint64(size)))))
+			MakeReferenceNode(trips),
+			vector.makeInt(int64(bits.TrailingZeros64(uint64(size)))))
 	}
 	return MakeReferenceNode(trips)
 }

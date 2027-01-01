@@ -189,7 +189,8 @@ type VectorizablePrimopT interface {
 
 // How to do a call for several trips at once.  The vector call has the same
 // inputs as the original with one more at the end, which is the number of
-// lanes to use.  Its output, if it has one, is a VectorValue.
+// lanes to use.  Those that are UniformValues are still scalars.  Its output,
+// if it has one, is a VectorValue.
 type VectorCallT struct {
 	Primop     PrimopT
 	OutputType types.Type // nil if there is no output
