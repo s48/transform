@@ -183,6 +183,9 @@ func (leaves *leafHeapT) Pop() any {
 func (search *searchT) extend() ([]*linkT, *chainT, bool) {
 	leaf := heap.Pop(&search.leaves).(*searchLinkT)
 	if leaf.direct {
+		if leaf.link.chain == nil {
+			return nil, nil, false // it has been spilled
+		}
 		lower := leaf.link.chain.root()
 		search.checkClass(lower.class)
 		return []*linkT{}, lower, false
@@ -399,8 +402,9 @@ func (chain *chainT) cancelSearch() {
 // Add the path to a chain.  We merge it with as many of the chains it
 // connects as possible.  If it cannot be added as a whole we go up from
 // the lower chain, adding links individually, at the cost of some moves.
-// If we get to one that can't be added then it is spilled.  Any links
-// above that are left for other paths, if there may be any.
+// If we get to one that can't be added then it is spilled.  That may also
+// spill the ones just added, if the value is better loaded further down.
+// Any links above that aren't spilled are left for other paths.
 func (alloc *allocatorT) addPath(
 	upper *chainT,
 	lower *chainT,
@@ -425,21 +429,6 @@ func (alloc *allocatorT) addPath(
 	}
 	if upper != nil {
 		alloc.startSearch(upper)
-	}
-}
-
-// Spill a link and any links above it that only lead to spilled links, as
-// there is no reason for those to be in registers.
-func (alloc *allocatorT) spill(link *linkT) {
-	link.spilled = true
-	alloc.removeFromSearches([]*linkT{link})
-	for _, start := range link.starts {
-		if start.chain == nil && !start.spilled &&
-			!slices.ContainsFunc(start.ends,
-				func(end *linkT) bool { return !end.spilled }) {
-
-			alloc.spill(start)
-		}
 	}
 }
 

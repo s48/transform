@@ -99,15 +99,19 @@
 //
 // If a path can't be added as a whole then the links in it are tried
 // individually, from the lower end up.  The first that can't be put in
-// a chain is spilled, along with any links above it that only lead to
-// spilled links.  Other links above it are left for other paths.  Any
-// link that never ends up in a chain is in memory.  When merging is done
+// a chain is spilled.  The value then has to be loaded somewhere below that
+// link, and the block counts are used to find the best place.  Any links
+// that there is then no reason to have in registers are spilled as well (see
+// reg_spill.go).  These include ones that are already in chains, which are
+// removed from them.  Other links are left for other paths.  Any link that
+// never ends up in a chain is in memory.  When merging is done
 // every link is in a chain, which is in a register, or is a source link,
 // or is a constant's, or is in memory.  The allocator keeps the set of
 // links that are not in chains, and marks the variables of those that are
 // in memory, so that the move finder does not have to look for them.
-// There is no backtracking.  The search priorities are intended to make the
-// link that does not get a register the right one to spill.
+// Other than that links may be removed from chains there is no backtracking.
+// The search priorities are intended to make the link that does not get a
+// register the right one to spill.
 //
 // Some values do not start out in registers assigned by the allocator.
 // These are constants and values created in fixed registers, such as
@@ -177,7 +181,8 @@ type varRegAllocT struct {
 	// are never stored in memory, as they can be loaded whenever they are
 	// needed.  Set when finding live ranges.
 	constant cps.NodeT
-	// Some link of the value is in memory.  Set when merging is done.
+	// Some link of the value is in memory.  Set when the first one is spilled
+	// or, if none of them are, when merging is done.
 	inMemory bool
 	// The value's slot, if it has one.  Values in memory have slots, as may
 	// arguments passed to JumpLambda outputs that are in memory, which then
@@ -242,6 +247,9 @@ type linkT struct {
 	liveRange liveRangeT
 	chain     *chainT // if it is in one
 	spilled   bool    // it cannot be in a chain
+	// The link is for a value's creation or use in a call, and has to be in a
+	// chain.
+	isAnchor bool
 	// Non-nil for a source link, which is where a value is created other
 	// than in a register that the allocator assigns.  Source links are never
 	// in chains.  This is the value's location, either a constant or a fixed
@@ -586,16 +594,19 @@ func (alloc *allocatorT) allocate(
 // source links and constants, which are loaded when they are needed.
 func (alloc *allocatorT) markInMemory() {
 	for link := range alloc.unchainedLinks {
-		vart := link.variable
-		if link.source == nil && regAlloc(vart).constant == nil &&
-			!regAlloc(vart).inMemory {
-
-			regAlloc(vart).inMemory = true
-			cps.Push(&alloc.inMemory, vart)
+		if link.source == nil {
+			alloc.putInMemory(link.variable)
 		}
 	}
 	slices.SortFunc(alloc.inMemory,
 		func(x, y *cps.VariableT) int { return x.Id - y.Id })
+}
+
+func (alloc *allocatorT) putInMemory(vart *cps.VariableT) {
+	if regAlloc(vart).constant == nil && !regAlloc(vart).inMemory {
+		regAlloc(vart).inMemory = true
+		cps.Push(&alloc.inMemory, vart)
+	}
 }
 
 // Returns the blocks reachable from 'start' in reverse postorder.
@@ -953,6 +964,7 @@ func (alloc *allocatorT) addAnchorLink(
 		id:        nextLinkId(),
 		variable:  vart,
 		liveRange: liveRangeT{[]intervalT{{start, end}}},
+		isAnchor:  true,
 		count:     block.Count,
 	}
 	// It's nil if vart is never referenced.

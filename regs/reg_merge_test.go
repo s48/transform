@@ -53,11 +53,16 @@ func newTestAllocator(blocks []*regBlockT) *allocatorT {
 
 func allocateTestBlocks(blocks []*regBlockT) *allocatorT {
 	alloc := newTestAllocator(blocks)
+	alloc.finishTestAllocation(blocks)
+	return alloc
+}
+
+// Does everything up to findMoves.
+func (alloc *allocatorT) finishTestAllocation(blocks []*regBlockT) {
 	alloc.makeLinks(blocks)
 	alloc.mergeChains(testClass)
 	alloc.colorChains(testClass)
 	alloc.markInMemory()
-	return alloc
 }
 
 func makeTestBlocks(next [][]int) []*regBlockT {
@@ -80,6 +85,11 @@ func checkAllocation(t *testing.T, alloc *allocatorT) {
 	for _, chain := range chains {
 		if chain.peer != nil || chain.Register == nil {
 			t.Fatalf("chain %d is merged or has no register", chain.id)
+		}
+		if len(chain.links) == 0 ||
+			chain.allowed != alloc.allowedRegisters(chain.liveRange, chain.class) {
+
+			t.Fatalf("chain %d is empty or allows the wrong registers", chain.id)
 		}
 		points := map[int]bool{}
 		for _, link := range chain.links {
