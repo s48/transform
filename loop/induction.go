@@ -558,9 +558,10 @@ func (induction *inductionT) reduce(
 		inputs[aIndex] = MakeReferenceNode(param)
 		inputs[bIndex] = loop.makeStep(coefficient.times(step), bType)
 		output := MakeVariableLike(value)
-		stepped := MakeCall(stepper, []*VariableT{output}, inputs...)
-		stepped.SetSource(target.Source())
-		InsertCallParent(back.End, stepped)
+		calls := MakeCalls()
+		calls.AddCall(stepper, []*VariableT{output}, inputs)
+		calls.SetLastSource(target.Source())
+		calls.InsertBefore(back.End)
 		addJumpInput(back.End, MakeReferenceNode(output))
 	}
 	for _, ref := range slices.Clone(value.Refs) {
@@ -579,16 +580,14 @@ func (loop *loopBlockT) makeStep(amount coefficientT, typ types.Type) NodeT {
 	if amount.factor == nil {
 		return literal
 	}
-	multiply := amount.multiply
-	inputs := []NodeT{literal, MakeReferenceNode(amount.factor)}
-	if multiply.InputVariable(0) == amount.factor {
-		inputs[0], inputs[1] = inputs[1], inputs[0]
+	inputs := []any{literal, amount.factor}
+	if amount.multiply.InputVariable(0) == amount.factor {
+		slices.Reverse(inputs)
 	}
-	output := MakeVariableLike(multiply.Outputs[0])
-	copied := MakeCall(multiply.Primop, []*VariableT{output}, inputs...)
-	copied.SetSource(multiply.Source())
-	InsertCallParent(loop.Start.Parent(), copied)
-	return MakeReferenceNode(output)
+	calls := MakeCalls()
+	step := calls.BuildCallLike(amount.multiply, inputs...)
+	calls.InsertBefore(loop.Start.Parent())
+	return MakeReferenceNode(step)
 }
 
 // The calls in the loop that 'target' depends on, and 'target', each
@@ -626,27 +625,24 @@ func (induction *inductionT) copyChain(
 	before *CallNodeT,
 ) *VariableT {
 	copies := map[*VariableT]*VariableT{}
-	var output *VariableT
+	calls := MakeCalls()
 	for _, call := range chain {
-		inputs := make([]NodeT, len(call.Inputs))
+		inputs := make([]any, len(call.Inputs))
 		for i, input := range call.Inputs {
 			ref, isRef := input.(*ReferenceNodeT)
 			switch {
 			case isRef && ref.Variable == induction.variable:
 				inputs[i] = CopyNodeTree(node)
 			case isRef && copies[ref.Variable] != nil:
-				inputs[i] = MakeReferenceNode(copies[ref.Variable])
+				inputs[i] = copies[ref.Variable]
 			default:
 				inputs[i] = CopyNodeTree(input)
 			}
 		}
-		output = MakeVariableLike(call.Outputs[0])
-		copies[call.Outputs[0]] = output
-		copied := MakeCall(call.Primop, []*VariableT{output}, inputs...)
-		copied.SetSource(call.Source())
-		InsertCallParent(before, copied)
+		copies[call.Outputs[0]] = calls.BuildCallLike(call, inputs...)
 	}
-	return output
+	calls.InsertBefore(before)
+	return copies[Last(chain).Outputs[0]]
 }
 
 // Adds 'node' as a new last input of 'jump'.

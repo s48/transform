@@ -197,6 +197,9 @@ func IsReferenceNode(node NodeT) bool {
 func IsCallNode(node NodeT) bool {
 	return node != nil && node.NodeType() == CallNode
 }
+func IsLambdaNode(node NodeT) bool {
+	return IsCallNode(node) && node.(*CallNodeT).IsLambda()
+}
 func IsJumpLambdaNode(node NodeT) bool {
 	return node != nil && node.NodeType() == CallNode &&
 		node.(*CallNodeT).CallType == JumpLambda

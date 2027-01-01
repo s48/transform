@@ -117,7 +117,7 @@ func (loop *loopBlockT) rotate() *CallNodeT {
 	bodyIndex := 1 - leaveIndex
 	header := []*CallNodeT{}
 	for call := lambda.Next[0]; call != test; call = call.Next[0] {
-		if len(call.Next) != 1 || slices.ContainsFunc(call.Inputs, isLambdaNode) {
+		if len(call.Next) != 1 || slices.ContainsFunc(call.Inputs, IsLambdaNode) {
 			return nil
 		}
 		header = append(header, call)
@@ -165,26 +165,23 @@ func (loop *loopBlockT) rotate() *CallNodeT {
 		l2Params[i] = param.Copy
 	}
 	l2Lambda := MakeLambda(lambda.Name, JumpLambda, l2Params)
-	last := l2Lambda
+	l2Calls := MakeCalls()
+	l2Calls.AppendCall(l2Lambda)
 	for _, call := range append(header, test) {
-		copied := CopyOneCall(call)
-		AttachNext(last, copied)
-		last = copied
+		l2Calls.AppendCall(CopyOneCall(call))
 	}
-	AttachNext(last, makeJump(bVar, VariableCopies(bodyUses)), bodyIndex)
-	AttachNext(last, makeJump(exitVar, VariableCopies(leaveUses)), leaveIndex)
+	l2Test := l2Calls.Last
+	AttachNext(l2Test, makeJump(bVar, VariableCopies(bodyUses)), bodyIndex)
+	AttachNext(l2Test, makeJump(exitVar, VariableCopies(leaveUses)), leaveIndex)
 	for _, vart := range bound {
 		vart.Copy = nil
 	}
 
 	// (letrec ((B (lambda (bodyUses') (let ((L2 ...)) <body>)))) (jump B bodyUses))
-	letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{bVar})
-	letrec.Inputs = make([]NodeT, 1)
-	AttachNext(test, letrec, bodyIndex)
-	AttachLambda(letrec, 0, bLambda)
-	bindLambda(l2Var, l2Lambda, body)
-	AttachNext(letrec, makeJump(bVar, bodyUses))
-	MarkChanged(test)
+	enter := makeJump(bVar, bodyUses)
+	AttachNext(test, enter, bodyIndex)
+	bindLambda("letrec", bVar, bLambda, enter)
+	bindLambda("let", l2Var, l2Lambda, body)
 	return bLambda
 }
 
@@ -213,7 +210,7 @@ func (loop *loopBlockT) leaveIndex() int {
 func makeExit(arm *CallNodeT, uses []*VariableT, before *CallNodeT) *VariableT {
 	exitVar := MakeVariable("exit", nil)
 	exitLambda := MakeLambda("exit", JumpLambda, ReplaceReferences(arm, uses))
-	bindLambda(exitVar, exitLambda, before)
+	bindLambda("let", exitVar, exitLambda, before)
 	test := arm.Parent()
 	index := arm.Index()
 	DetachNext(arm)
@@ -223,18 +220,17 @@ func makeExit(arm *CallNodeT, uses []*VariableT, before *CallNodeT) *VariableT {
 	return exitVar
 }
 
-// Binds 'vart' to 'lambda' with a let just before 'before'.
-func bindLambda(vart *VariableT, lambda *CallNodeT, before *CallNodeT) {
-	let := MakeCall(LookupPrimop("let"), []*VariableT{vart})
-	let.Inputs = make([]NodeT, 1)
-	InsertCallParent(before, let)
-	AttachLambda(let, 0, lambda)
-	MarkChanged(let)
-}
-
-// Whether 'node' is a lambda.
-func isLambdaNode(node NodeT) bool {
-	return node.NodeType() == CallNode && node.(*CallNodeT).IsLambda()
+// Binds 'vart' to 'lambda' just before 'before'.  'primopName' is "let" or
+// "letrec".
+func bindLambda(
+	primopName string,
+	vart *VariableT,
+	lambda *CallNodeT,
+	before *CallNodeT,
+) {
+	calls := MakeCalls()
+	calls.BuildVarCall(primopName, vart, lambda)
+	calls.InsertBefore(before)
 }
 
 // A jump to 'lambdaVar' that passes 'args'.

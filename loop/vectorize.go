@@ -460,11 +460,7 @@ func (vector *vectorLoopT) vectorize(blocks []*loopBlockT) *CallNodeT {
 		scalarVar = MakeVariable(lambda.Name, nil)
 		scalarJump := jumpIn(LambdaBinding(lambda), scalar)
 		ReplaceInput(scalarJump.Inputs[0], MakeReferenceNode(scalarVar))
-		letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{scalarVar})
-		letrec.Inputs = make([]NodeT, 1)
-		InsertCallParent(lambda.Parent(), letrec)
-		AttachLambda(letrec, 0, scalar)
-		MarkChanged(letrec)
+		bindLambda("letrec", scalarVar, scalar, lambda.Parent())
 	}
 
 	// The entries use copies of the steppers, so they are done first.
@@ -500,10 +496,10 @@ func (vector *vectorLoopT) changeLoop() {
 		leaving := vector.test.call.Next[1-vector.test.armIndex]
 		sum := ReplaceReferences(leaving, []*VariableT{next})[0]
 		if 0 < len(sum.Refs) {
-			add := MakeCall(LookupPrimop("VectorSum"), []*VariableT{sum},
-				MakeReferenceNode(next), vector.makeInt(int64(vector.lanes)))
-			add.SetSource(leaving.Source())
-			InsertCallParent(leaving, add)
+			calls := MakeCalls()
+			calls.BuildVarCall("VectorSum", sum, next,
+				vector.makeInt(int64(vector.lanes)))
+			calls.InsertBefore(leaving)
 		}
 		param.Type = vector.totalType(param)
 	}
@@ -511,8 +507,9 @@ func (vector *vectorLoopT) changeLoop() {
 	count := MakeVariable("count", vector.intType)
 	count.Binder = lambda
 	lambda.Outputs = append(lambda.Outputs, count)
-	length := insertCall(lambda.Next[0], "VectorLength", "length", vector.intType,
-		MakeReferenceNode(count))
+	calls := MakeCalls()
+	length := calls.BuildCall("VectorLength", "length", vector.intType, count)
+	calls.InsertBefore(lambda.Next[0])
 
 	for _, planned := range vector.calls {
 		call := planned.call
@@ -534,22 +531,24 @@ func (vector *vectorLoopT) changeLoop() {
 		step, _ := literalWord(stepper.Inputs[1])
 		amount := length
 		if step != 1 {
-			amount = insertCall(stepper, "*", "step", vector.intType,
-				MakeReferenceNode(length), vector.makeInt(step))
+			calls := MakeCalls()
+			amount = calls.BuildCall("*", "step", vector.intType, length,
+				vector.makeInt(step))
+			calls.InsertBefore(stepper)
 		}
 		ReplaceInput(stepper.Inputs[1], MakeReferenceNode(amount))
 	}
 
-	end := vector.test.call
-	left := insertCall(end, "-", "count", vector.intType,
-		MakeReferenceNode(count), MakeReferenceNode(length))
+	// The loop now goes on if there are any trips left.
+	test := vector.test.call
+	goOn := test.Next[vector.test.armIndex]
+	leave := test.Next[1-vector.test.armIndex]
+	calls = MakeCalls()
+	left := calls.BuildCall("-", "count", vector.intType, count, length)
+	calls.BuildTest(test.Primop, 0, DetachNext(leave), vector.makeInt(0), left)
+	calls.InsertBefore(test)
+	ReplaceNext(test, DetachNext(goOn))
 	addJumpInput(jump, MakeReferenceNode(left))
-	test := MakeCall(end.Primop, nil, vector.makeInt(0), MakeReferenceNode(left))
-	test.SetSource(end.Source())
-	test.Next = make([]*CallNodeT, 2)
-	AttachNext(test, DetachNext(end.Next[vector.test.armIndex]), 0)
-	AttachNext(test, DetachNext(end.Next[1-vector.test.armIndex]), 1)
-	ReplaceNext(end, test)
 }
 
 // 'jump' is a jump to the loop from outside it.  Adds the number of trips to
@@ -557,88 +556,88 @@ func (vector *vectorLoopT) changeLoop() {
 // the vector loop can't be used, or if there is only one trip.
 func (vector *vectorLoopT) enter(jump *CallNodeT, scalarVar *VariableT) {
 	test := vector.test
-	var toScalar *CallNodeT // a jump to the original loop, if that is needed
-	if scalarVar != nil {
-		toScalar = CopyNodeTree(jump).(*CallNodeT)
+	calls := MakeCalls()
+	// Returns a new jump to the original loop.
+	jumpToScalar := func() *CallNodeT {
+		toScalar := CopyNodeTree(jump).(*CallNodeT)
 		ReplaceInput(toScalar.Inputs[0], MakeReferenceNode(scalarVar))
+		return toScalar
 	}
+	var trips NodeT
 	if test.trips != 0 {
-		addJumpInput(jump, vector.makeInt(int64(test.trips)))
+		trips = vector.makeInt(int64(test.trips))
 	} else {
-		first := vector.firstTested(jump)
-		inputs := make([]NodeT, 2)
-		inputs[test.testedIndex] = first
-		inputs[1-test.testedIndex] = CopyNodeTree(test.limit())
-		isOneTrip := MakeCall(test.call.Primop, nil, inputs...)
-		insertTest(jump, isOneTrip, test.armIndex, toScalar)
-		addJumpInput(jump, vector.countTrips(jump, first))
+		first := vector.firstTested(calls, jump)
+		test.addTest(calls, first, test.limit(), test.armIndex, jumpToScalar())
+		trips = MakeReferenceNode(vector.countTrips(calls, first))
+		Erase(first)
 	}
 	// The store must not be ahead of any load by from one byte to one less
 	// than the size of a vector.  Subtracting one from the distance and
 	// comparing it unsigned does both ends of that at once.
 	for _, load := range vector.loadParameterIndexes {
-		ahead := insertCall(jump, "pointerDifference", "ahead", vector.uintType,
+		ahead := calls.BuildCall("pointerDifference", "ahead", vector.uintType,
 			CopyNodeTree(jump.Inputs[vector.storeParameterIndex+1]),
 			CopyNodeTree(jump.Inputs[load+1]))
-		less := insertCall(jump, "-", "ahead", vector.uintType,
-			MakeReferenceNode(ahead),
-			MakeLiteral(constant.MakeInt64(1), vector.uintType))
-		conflicts := MakeCall(test.call.Primop, nil,
-			MakeReferenceNode(less),
-			MakeLiteral(constant.MakeInt64(vector.storeSize()-1), vector.uintType))
-		insertTest(jump, conflicts, 1, CopyNodeTree(toScalar).(*CallNodeT))
-	}
-	if test.trips != 0 && toScalar != nil {
-		Erase(toScalar) // only copies of it were used
+		less := calls.BuildCall("-", "ahead", vector.uintType, ahead,
+			vector.makeUint(1))
+		calls.BuildTest(test.call.Primop, 1, jumpToScalar(), less,
+			vector.makeUint(vector.storeSize()-1))
 	}
 	for i, param := range vector.loop.Start.Outputs {
 		if vector.statuses[param].Kind == TotalValue {
-			vector.enterTotal(jump, i+1, param)
+			start := jump.Inputs[i+1]
+			ReplaceInput(start,
+				MakeReferenceNode(vector.startTotal(calls, start, param)))
 		}
 	}
+	calls.InsertBefore(jump)
+	addJumpInput(jump, trips)
 }
 
-// 'jump' is a jump to the loop from outside it that passes the start of a total
-// for 'param', as its input 'i'.  Replaces that with a vector that has it in the
-// first lane and zeros in the others.
-func (vector *vectorLoopT) enterTotal(jump *CallNodeT, i int, param *VariableT) {
-	start := CopyNodeTree(jump.Inputs[i])
+// Adds calls that make a vector that has 'start', the start of the total that is
+// passed for 'param', in its first lane and zeros in the others.  Returns the
+// vector.
+func (vector *vectorLoopT) startTotal(
+	calls *CallsT,
+	start NodeT,
+	param *VariableT,
+) *VariableT {
 	vectorType := vector.totalType(param)
 	zero := MakeLiteral(constant.MakeInt64(0), param.Type)
-	totals := insertCall(jump, "VectorSplat", param.Name, vectorType,
-		zero, vector.makeInt(int64(vector.lanes)))
+	totals := calls.BuildCall("VectorSplat", param.Name, vectorType, zero,
+		vector.makeInt(int64(vector.lanes)))
 	value, isInt := literalWord(start)
 	if !(isInt && value == 0) {
-		totals = insertCall(jump, "VectorAccumulate", param.Name, vectorType,
-			MakeReferenceNode(totals), start, vector.makeInt(1))
+		totals = calls.BuildCall("VectorAccumulate", param.Name, vectorType, totals,
+			CopyNodeTree(start), vector.makeInt(1))
 	}
-	ReplaceInput(jump.Inputs[i], MakeReferenceNode(totals))
+	return totals
 }
 
-// The value that the loop's test compares with its limit on the first trip
-// after 'jump'.
-func (vector *vectorLoopT) firstTested(jump *CallNodeT) NodeT {
-	index := vector.test.paramIndex
-	start := CopyNodeTree(jump.Inputs[index+1])
-	if vector.test.offset == 0 {
+// Returns a new node for the value that the loop's test compares with its limit
+// on the first trip after 'jump', adding a call to compute it if there needs to
+// be one.
+func (vector *vectorLoopT) firstTested(calls *CallsT, jump *CallNodeT) NodeT {
+	test := vector.test
+	start := CopyNodeTree(jump.Inputs[test.paramIndex+1])
+	if test.offset == 0 {
 		return start
 	}
-	stepper := vector.test.call.InputVariable(vector.test.testedIndex).Binder
-	output := MakeVariableLike(stepper.Outputs[0])
-	InsertCallParent(jump, MakeCall(stepper.Primop, []*VariableT{output},
-		start, CopyNodeTree(stepper.Inputs[1])))
-	return MakeReferenceNode(output)
+	stepper := test.call.InputVariable(test.testedIndex).Binder
+	return MakeReferenceNode(
+		calls.BuildCallLike(stepper, start, CopyNodeTree(stepper.Inputs[1])))
 }
 
-// The number of trips there are after 'jump', computed just before it.
-// 'first' is the value that the loop's test compares with its limit on the
-// first trip, and the test is known to go on in the loop then.  The number is
-// one for that trip plus one for each step that it takes to get from 'first'
-// to the limit, including a last one that goes past it.  For a step of s
-// and a distance of d this is
+// Adds calls that compute the number of trips there are after entering the
+// loop, and returns the number.  'first' is the value that the loop's test
+// compares with its limit on the first trip, and the test is known to go on in
+// the loop then.  The number is one for that trip plus one for each step that
+// it takes to get from 'first' to the limit, including a last one that goes
+// past it.  For a step of s and a distance of d this is
 //
 //	1 + ceiling(d/s) = floor((d + 2*s - 1) / s)
-func (vector *vectorLoopT) countTrips(jump *CallNodeT, first NodeT) NodeT {
+func (vector *vectorLoopT) countTrips(calls *CallsT, first NodeT) *VariableT {
 	test := vector.test
 	size := max(test.step, -test.step)
 	high, low := CopyNodeTree(test.limit()), CopyNodeTree(first)
@@ -650,47 +649,21 @@ func (vector *vectorLoopT) countTrips(jump *CallNodeT, first NodeT) NodeT {
 	if isInteger {
 		subtract = "-"
 	}
-	span := insertCall(jump, subtract, "span", vector.intType, high, low)
-	trips := insertCall(jump, "+", "trips", vector.intType,
-		MakeReferenceNode(span), vector.makeInt(2*size-1))
+	span := calls.BuildCall(subtract, "span", vector.intType, high, low)
+	trips := calls.BuildCall("+", "trips", vector.intType, span,
+		vector.makeInt(2*size-1))
 	if size != 1 {
-		trips = insertCall(jump, ">>", "trips", vector.intType,
-			MakeReferenceNode(trips),
-			vector.makeInt(int64(bits.TrailingZeros64(uint64(size)))))
+		shift := bits.TrailingZeros64(uint64(size))
+		trips = calls.BuildCall(">>", "trips", vector.intType, trips,
+			vector.makeInt(int64(shift)))
 	}
-	return MakeReferenceNode(trips)
+	return trips
 }
 
 func (vector *vectorLoopT) makeInt(value int64) NodeT {
 	return MakeLiteral(constant.MakeInt64(value), vector.intType)
 }
 
-// Inserts a call to the primop named 'primopName' just before 'before'.
-// Returns its output, a new variable.
-func insertCall(
-	before *CallNodeT,
-	primopName string,
-	outputName string,
-	outputType types.Type,
-	inputs ...NodeT,
-) *VariableT {
-	output := MakeVariable(outputName, outputType)
-	call := MakeCall(LookupPrimop(primopName), []*VariableT{output}, inputs...)
-	call.SetSource(before.Source())
-	InsertCallParent(before, call)
-	return output
-}
-
-// Puts 'test', a conditional, just before 'before', which becomes its arm
-// 'index'.  The other arm is 'other'.
-func insertTest(before *CallNodeT, test *CallNodeT, index int, other *CallNodeT) {
-	parent := before.Parent()
-	beforeIndex := before.Index()
-	DetachNext(before)
-	test.SetSource(before.Source())
-	test.Next = make([]*CallNodeT, 2)
-	AttachNext(test, before, index)
-	AttachNext(test, other, 1-index)
-	AttachNext(parent, test, beforeIndex)
-	MarkChanged(test)
+func (vector *vectorLoopT) makeUint(value int64) NodeT {
+	return MakeLiteral(constant.MakeInt64(value), vector.uintType)
 }

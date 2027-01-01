@@ -203,8 +203,7 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 		makeNewJoinValueVar(letVals[i])
 		for _, ref := range vart.Refs {
 			call := ref.Parent()
-			Push(&call.Inputs, nil)
-			AttachInput(call, len(call.Inputs)-1, MakeReferenceNode(joinValueVar))
+			InsertInput(call, len(call.Inputs), MakeReferenceNode(joinValueVar))
 			MarkChanged(call)
 		}
 	}
@@ -218,24 +217,16 @@ func doJoinSubstitute(vart *VariableT, val *CallNodeT) bool {
 		jumpVar := MakeVariable(name, nil)
 		ifCont := call.Next[i]
 		AttachNext(jumpLambda, DetachNext(ifCont))
-		jumpCall := MakeCall(LookupPrimop("jump"),
-			nil,
-			MakeReferenceNode(jumpVar),
-			MakeReferenceNode(joinValueVar))
-		jumpCall.Next = nil
-		AttachNext(call, jumpCall, i)
+		AttachNext(call,
+			MakeCalls().BuildFinalCall("jump", 0, jumpVar, joinValueVar), i)
 		Push(&jumpLambdas, NodeT(jumpLambda))
 		Push(&jumpVars, jumpVar)
 		name = "false"
 	}
 
 	block.AddPrimopVarsCall("let", jumpVars, jumpLambdas...)
-	block.AddPrimopVarsCall("let", []*VariableT{vart}, val)
-	AttachNext(block.Last, DetachNext(top.Next[0]))
-	AttachNext(top, block.First)
-	for _, jumpLambda := range jumpLambdas {
-		AddToEnclosingProc(jumpLambda.(*CallNodeT))
-	}
+	block.BuildVarCall("let", vart, val)
+	block.InsertBefore(top.Next[0])
 
 	temp := joinValueVar.Refs
 	joinValueVar.Refs = []*ReferenceNodeT{}

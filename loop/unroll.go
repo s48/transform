@@ -131,7 +131,7 @@ func (loop *loopBlockT) unroll(blocks []*loopBlockT, mayGrow bool) bool {
 		Substitute(copied.Outputs[counter.index],
 			MakeLiteral(value, counter.typ), false)
 		next = MakeVariable(lambda.Name, nil)
-		bindLambda(next, copied, letrec)
+		bindLambda("let", next, copied, letrec)
 	}
 	for _, ref := range slices.Clone(loopVar.Refs) {
 		if !IsAncestor(ref, lambda) {
@@ -279,15 +279,14 @@ func moveLambdas(lambdas []*CallNodeT, from *CallNodeT) {
 	binder := lambdas[0].Parent()
 	MarkChanged(lambdas[0])
 	varts := make([]*VariableT, len(lambdas))
+	inputs := make([]NodeT, len(lambdas))
 	for i, lambda := range lambdas {
 		varts[i] = UnbindLambda(lambda)
+		inputs[i] = lambda
 	}
-	binding := MakeCall(binder.Primop, varts)
-	binding.Inputs = make([]NodeT, len(lambdas))
-	InsertCallParent(from.Parent(), binding)
-	for i, lambda := range lambdas {
-		AttachLambda(binding, i, lambda)
-	}
+	calls := MakeCalls()
+	calls.AddCall(binder.Primop, varts, inputs)
+	calls.InsertBefore(from.Parent())
 
 	uses := freeAndBoundIn(lambdas, from)
 	for _, vart := range varts {

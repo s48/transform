@@ -97,12 +97,7 @@ func (loop *loopBlockT) unrollInGroups(
 	}
 	groupVar := MakeVariable("group", nil)
 	addGroupTest(test, copies[factor-1], loopVar, groupVar, groupLimit)
-
-	letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{groupVar})
-	letrec.Inputs = make([]NodeT, 1)
-	InsertCallParent(lambda.Parent().Next[0], letrec)
-	AttachLambda(letrec, 0, copies[0])
-	MarkChanged(letrec)
+	bindLambda("letrec", groupVar, copies[0], lambda.Parent().Next[0])
 	chainCopies(loopVar, copies)
 
 	if trips != 0 {
@@ -174,12 +169,10 @@ func (loop *loopBlockT) limitBefore(test *loopTestT, count int) NodeT {
 	literal := MakeLiteral(constant.MakeInt64(-int64(count)*c),
 		ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
-	output := MakeVariableLike(increment.Outputs[0])
-	limit := MakeCall(increment.Primop, []*VariableT{output},
-		CopyNodeTree(test.limit()), literal)
-	limit.SetSource(increment.Source())
-	InsertCallParent(loop.Start.Parent(), limit)
-	return MakeReferenceNode(output)
+	calls := MakeCalls()
+	limit := calls.BuildCallLike(increment, CopyNodeTree(test.limit()), literal)
+	calls.InsertBefore(loop.Start.Parent())
+	return MakeReferenceNode(limit)
 }
 
 // 'lambda' is a copy of the lambda of a loop that has 'test'.  Puts a test
@@ -200,12 +193,10 @@ func addGroupTest(
 		jump = jump.Next[0]
 	}
 	ReplaceInput(jump.Inputs[0], MakeReferenceNode(groupVar))
-	parent := original.Parent()
-	index := original.Index()
-	DetachNext(original)
-	groupTest := test.makeTest(original.Inputs[test.testedIndex], groupLimit, again,
-		original)
-	AttachNext(parent, groupTest, index)
+	calls := MakeCalls()
+	test.addTest(calls, original.Inputs[test.testedIndex], groupLimit,
+		1-test.armIndex, again)
+	calls.InsertBefore(original)
 }
 
 // If 'start', the first value of the parameter that 'test' steps, is an
@@ -238,11 +229,10 @@ func (test *loopTestT) literalFirst(start NodeT, count int, groupSteps int) Node
 	return MakeLiteral(first, typ)
 }
 
-// Replaces 'jump', which enters a loop that has 'test', with one that goes
-// to 'groupVar' instead if there are enough iterations for a group.  There
-// are if 'first' compares with 'firstLimit' as the tested value does with
-// the limit, and 'groupLimit' didn't wrap.  'groupLimit' is nil if it is
-// known not to have.
+// Makes 'jump', which enters a loop that has 'test', go to 'groupVar' instead
+// if there are enough iterations for a group.  There are if 'first' compares
+// with 'firstLimit' as the tested value does with the limit, and 'groupLimit'
+// didn't wrap.  'groupLimit' is nil if it is known not to have.
 func enterGroups(
 	test *loopTestT,
 	jump *CallNodeT,
@@ -251,34 +241,32 @@ func enterGroups(
 	firstLimit NodeT,
 	groupLimit NodeT,
 ) {
-	toGroup := CopyNodeTree(jump).(*CallNodeT)
-	ReplaceInput(toGroup.Inputs[0], MakeReferenceNode(groupVar))
-	enter := test.makeTest(first, firstLimit, toGroup,
-		CopyNodeTree(jump).(*CallNodeT))
+	calls := MakeCalls()
 	_, isInteger := ValueType(test.limit()).(IntegerTypeT)
 	if isInteger && groupLimit != nil {
-		enter = test.makeTest(groupLimit, test.limit(), enter,
+		test.addTest(calls, groupLimit, test.limit(), test.armIndex,
 			CopyNodeTree(jump).(*CallNodeT))
 	}
-	ReplaceNext(jump, enter)
+	test.addTest(calls, first, firstLimit, test.armIndex,
+		CopyNodeTree(jump).(*CallNodeT))
+	calls.InsertBefore(jump)
+	ReplaceInput(jump.Inputs[0], MakeReferenceNode(groupVar))
 }
 
-// A conditional that does the same comparison as 'test' on copies of
-// 'tested' and 'limit'.  It goes to 'goOn' where 'test' goes on in the loop,
-// and otherwise to 'leave'.
-func (test *loopTestT) makeTest(
+// Adds a conditional to 'calls' that does the same comparison as 'test' on
+// copies of 'tested' and 'limit'.  Arm 'index' is whatever is added next and
+// the other one is 'other'.  The comparison goes to arm test.armIndex where
+// 'test' goes on in the loop.
+func (test *loopTestT) addTest(
+	calls *CallsT,
 	tested NodeT,
 	limit NodeT,
-	goOn *CallNodeT,
-	leave *CallNodeT,
-) *CallNodeT {
-	inputs := make([]NodeT, 2)
+	index int,
+	other *CallNodeT,
+) {
+	inputs := make([]any, 2)
 	inputs[test.testedIndex] = CopyNodeTree(tested)
 	inputs[1-test.testedIndex] = CopyNodeTree(limit)
-	call := MakeCall(test.call.Primop, nil, inputs...)
-	call.SetSource(test.call.Source())
-	call.Next = make([]*CallNodeT, 2)
-	AttachNext(call, goOn, test.armIndex)
-	AttachNext(call, leave, 1-test.armIndex)
-	return call
+	calls.BuildTest(test.call.Primop, index, other, inputs...)
+	calls.SetLastSource(test.call.Source())
 }

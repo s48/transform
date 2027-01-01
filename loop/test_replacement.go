@@ -172,12 +172,11 @@ func (induction *inductionT) replaceIncrementTest(test *CallNodeT) {
 	c, _ := literalInt(increment.Inputs[1])
 	literal := MakeLiteral(constant.MakeInt64(-c), ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
-	output := MakeVariableLike(increment.Outputs[0])
-	limit := MakeCall(increment.Primop, []*VariableT{output},
-		CopyNodeTree(test.Inputs[1-iIndex]), literal)
-	limit.SetSource(increment.Source())
-	InsertCallParent(induction.loop.Start.Parent(), limit)
-	n := MakeReferenceNode(output)
+	calls := MakeCalls()
+	limit := calls.BuildCallLike(increment, CopyNodeTree(test.Inputs[1-iIndex]),
+		literal)
+	calls.InsertBefore(induction.loop.Start.Parent())
+	n := MakeReferenceNode(limit)
 	induction.replaceTest(test, iIndex, n)
 	Erase(n)
 }

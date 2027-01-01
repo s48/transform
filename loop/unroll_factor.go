@@ -152,7 +152,7 @@ func chainCopies(loopVar *VariableT, copies []*CallNodeT) {
 		jump := jumpIn(loopVar, copied)
 		next := MakeVariable(copied.Name, nil)
 		ReplaceInput(jump.Inputs[0], MakeReferenceNode(next))
-		bindLambda(next, copies[i+1], jump)
+		bindLambda("let", next, copies[i+1], jump)
 	}
 }
 

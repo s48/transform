@@ -111,7 +111,8 @@ func MakeCalls() *CallsT {
 
 // A 'final' call is one that has either no continuations or
 // more than one.  New calls cannot be added to a block that
-// ends with final call.
+// ends with final call, other than a conditional that was added
+// by BuildTest, which leaves one arm open.
 
 func (calls *CallsT) HasFinal() bool {
 	return calls.Last != nil && len(calls.Last.Next) != 1
@@ -144,11 +145,50 @@ func (calls *CallsT) AppendCall(call *CallNodeT) {
 	if calls.First == nil {
 		calls.First = call
 	} else {
-		// Adding at the end of calls.Last.Next makes it
-		// a lot easier to chain conditionals together.
-		AttachNext(calls.Last, call, len(calls.Last.Next)-1)
+		AttachNext(calls.Last, call, calls.Last.openNext())
 	}
 	calls.Last = call
+}
+
+// The index of the last empty element of call.Next, which is where a call
+// that is added after 'call' goes.  If 'call' is a conditional its other arms
+// have to have been filled in already.
+func (call *CallNodeT) openNext() int {
+	for i := len(call.Next) - 1; 0 <= i; i-- {
+		if call.Next[i] == nil {
+			return i
+		}
+	}
+	panic("no place to add a call after " + CallString(call))
+}
+
+// Puts the calls just before 'before', which is already in a tree.  Any of
+// them that have no source get that of 'before'.
+func (calls *CallsT) InsertBefore(before *CallNodeT) {
+	if calls.First == nil {
+		return
+	}
+	parent := before.Parent()
+	index := before.Index()
+	DetachNext(before)
+	MarkChanged(parent)
+	AttachNext(parent, calls.First, index)
+	AttachNext(calls.Last, before, calls.Last.openNext())
+	MarkChanged(before)
+
+	proc := EnclosingProc(parent)
+	for call := before.Parent(); call != parent; call = call.Parent() {
+		if call.Source() == token.NoPos {
+			call.SetSource(before.Source())
+		}
+		for _, input := range call.Inputs {
+			if IsLambdaNode(input) {
+				lambda := input.(*CallNodeT)
+				removeFromProc(lambda)
+				addToProc(lambda, proc)
+			}
+		}
+	}
 }
 
 // Set a new last call in a block.
@@ -183,6 +223,10 @@ func (calls *CallsT) SetLastSource(source token.Pos) {
 
 func (calls *CallsT) AddCall(primop PrimopT, outputs []*VariableT, inputs []NodeT) {
 	oldLast := calls.Last
+	oldNext := 0
+	if oldLast != nil {
+		oldNext = oldLast.openNext()
+	}
 	switch primop := primop.(type) {
 	case CompilatorT:
 		primop.ToCps(inputs, outputs, calls)
@@ -192,7 +236,7 @@ func (calls *CallsT) AddCall(primop PrimopT, outputs []*VariableT, inputs []Node
 	if oldLast == nil {
 		calls.recent = calls.First
 	} else {
-		calls.recent = oldLast.Next[0]
+		calls.recent = oldLast.Next[oldNext]
 	}
 }
 
@@ -247,6 +291,30 @@ func (calls *CallsT) BuildFinalCall(
 	calls.AppendCall(call)
 	calls.recent = call
 	return call
+}
+
+// Adds a call like 'call', which has one output, but with 'inputs'.  Returns
+// its output, a new variable.
+func (calls *CallsT) BuildCallLike(call *CallNodeT, inputs ...any) *VariableT {
+	output := MakeVariableLike(call.Outputs[0])
+	calls.AddCall(call.Primop, []*VariableT{output}, Map(Nodeify, inputs))
+	calls.recent.SetSource(call.Source())
+	return output
+}
+
+// Adds a conditional with two arms.  Arm 'index' is whatever is added next and
+// the other one is 'other'.
+func (calls *CallsT) BuildTest(
+	primop PrimopT,
+	index int,
+	other *CallNodeT,
+	inputs ...any,
+) {
+	test := MakeCall(primop, nil, Map(Nodeify, inputs)...)
+	test.Next = make([]*CallNodeT, 2)
+	AttachNext(test, other, 1-index)
+	calls.AppendCall(test)
+	calls.recent = test
 }
 
 func Nodeify(rawSpec any) NodeT {
