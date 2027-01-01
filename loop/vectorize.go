@@ -69,8 +69,9 @@
 //
 // Only simple loops are vectorized for now.  There can be no loops,
 // conditionals, or jumps in them, there can be only one store, with the loads
-// before it, and every parameter must be stepped by a constant, be a total, or
-// not change.
+// before it and the same size of element for all of them, and every parameter
+// must be stepped by a constant, be a total, or not change.  If there is no
+// store the elements can have different sizes.
 
 package loop
 
@@ -139,10 +140,8 @@ type vectorLoopT struct {
 	calls []plannedCallT
 	// The calls whose outputs are NextValues.
 	steppers []*CallNodeT
-	// The number of bytes in an element and the largest number of lanes,
-	// which are the same for all of 'calls'.
-	elementSize int
-	lanes       int
+	// The largest number of lanes, which is the same for all of 'calls'.
+	lanes int
 	// The address that the loop stores to is one of the loop lambda's
 	// parameters.  This is which one, or -1 if the store hasn't been reached.
 	storeParameterIndex int
@@ -281,11 +280,8 @@ func (vector *vectorLoopT) planCall(call *CallNodeT) bool {
 		return false
 	}
 	if len(vector.calls) == 0 {
-		vector.elementSize = vectorCall.ElementSize
 		vector.lanes = vectorCall.Lanes
-	} else if !(vectorCall.ElementSize == vector.elementSize &&
-		vectorCall.Lanes == vector.lanes) {
-
+	} else if vectorCall.Lanes != vector.lanes {
 		return false
 	}
 	if !(vectorCall.AddressIndex == -1 ||
@@ -379,9 +375,15 @@ func (vector *vectorLoopT) matchesStart(jump *CallNodeT) bool {
 	return true
 }
 
-// The number of bytes in a vector.
-func (vector *vectorLoopT) vectorSize() int64 {
-	return int64(vector.elementSize * vector.lanes)
+// The number of bytes that parameter 'i', an address that the loop loads from or
+// stores to, goes up by on each trip through the original loop.
+func (vector *vectorLoopT) addressStep(i int) int64 {
+	return vector.statuses[vector.loop.Start.Outputs[i]].Step
+}
+
+// The number of bytes in the vector that is stored.
+func (vector *vectorLoopT) storeSize() int64 {
+	return vector.addressStep(vector.storeParameterIndex) * int64(vector.lanes)
 }
 
 // Whether 'test' can be used to count the loop's trips.  An integer that is
@@ -404,9 +406,11 @@ func (vector *vectorLoopT) canCount(test *loopTestT) bool {
 
 // Removes from loadParameterIndexes the addresses whose distance from
 // the store's is known and is one where the new loop can be used.
-// Returns false if there is one where it can't be.  The distance is
-// the same on every trip, as both addresses are stepped by the same
-// amount.
+// Returns false if there is one where it can't be, or one that isn't
+// stepped by the same amount as the store's.  The distances are only
+// checked for the first trip.  When a load's address and the store's are
+// stepped by the same amount, the distance between them is the same on
+// every trip, so checking the first one is enough.
 func (vector *vectorLoopT) removeKnownLoads() bool {
 	if vector.storeParameterIndex == -1 {
 		vector.loadParameterIndexes = nil
@@ -415,6 +419,9 @@ func (vector *vectorLoopT) removeKnownLoads() bool {
 	unknown := []int{}
 	store := vector.loop.entryArgument(vector.storeParameterIndex)
 	for _, index := range vector.loadParameterIndexes {
+		if vector.addressStep(index) != vector.addressStep(vector.storeParameterIndex) {
+			return false
+		}
 		load := vector.loop.entryArgument(index)
 		isKnown := index == vector.storeParameterIndex
 		ahead := int64(0) // how far the store is ahead of the load
@@ -423,7 +430,7 @@ func (vector *vectorLoopT) removeKnownLoads() bool {
 		}
 		if !isKnown {
 			unknown = append(unknown, index)
-		} else if 0 < ahead && ahead < vector.vectorSize() {
+		} else if 0 < ahead && ahead < vector.storeSize() {
 			return false
 		}
 	}
@@ -578,7 +585,7 @@ func (vector *vectorLoopT) enter(jump *CallNodeT, scalarVar *VariableT) {
 			MakeLiteral(constant.MakeInt64(1), vector.uintType))
 		conflicts := MakeCall(test.call.Primop, nil,
 			MakeReferenceNode(less),
-			MakeLiteral(constant.MakeInt64(vector.vectorSize()-1), vector.uintType))
+			MakeLiteral(constant.MakeInt64(vector.storeSize()-1), vector.uintType))
 		insertTest(jump, conflicts, 1, CopyNodeTree(toScalar).(*CallNodeT))
 	}
 	if test.trips != 0 && toScalar != nil {

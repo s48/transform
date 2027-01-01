@@ -204,13 +204,13 @@ type VectorCallT struct {
 	Primop     PrimopT
 	OutputType types.Type // nil if there is no output
 	// The index of the input that is the address of the first element, for
-	// a load or a store, or -1.  The other elements follow that one.
+	// a load or a store, or -1.  The other elements follow that one, so the
+	// input must be a SteppedValue whose Step is the size of an element.
 	AddressIndex int
 	// The index of the input that is a TotalValue that the call adds to, or -1.
 	// This is the vector call's first input.
-	TotalIndex  int
-	ElementSize int // the number of bytes in an element
-	Lanes       int // the largest number of lanes that there can be
+	TotalIndex int
+	Lanes      int // the largest number of lanes that there can be
 }
 
 // How to do 'call' for several trips at once, or nil if it can't be (see
