@@ -33,7 +33,6 @@ package loop
 import (
 	"go/constant"
 	"go/token"
-	"go/types"
 	"slices"
 
 	. "github.com/s48/transform/cps"
@@ -79,16 +78,6 @@ func (induction *inductionT) replaceTests() {
 	for _, test := range incrementTests {
 		induction.replaceIncrementTest(test)
 	}
-}
-
-// Whether 'typ' is a signed integer type.
-func isSigned(typ types.Type) bool {
-	integerType, isInteger := typ.(IntegerTypeT)
-	if !isInteger {
-		return false
-	}
-	_, signed := integerType.IntegerSize()
-	return signed
 }
 
 // The index of the input of 'test', a comparison, that is 'vart'.
@@ -169,7 +158,7 @@ func (induction *inductionT) replaceIncrementTest(test *CallNodeT) {
 		iIndex = 1
 	}
 	increment := test.InputVariable(iIndex).Binder
-	c, _ := literalInt(increment.Inputs[1])
+	c, _ := LiteralInt(increment.Inputs[1])
 	literal := MakeLiteral(constant.MakeInt64(-c), ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
 	calls := MakeCalls()

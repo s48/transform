@@ -76,13 +76,6 @@ func innermostLoops(proc *CallNodeT) []*loopBlockT {
 	return loops
 }
 
-// The headers of the loops in 'proc', a proc lambda, as FindLoopBlocks
-// finds them.
-func findLoops(proc *CallNodeT) []*loopBlockT {
-	_, headers := FindLoopBlocks(proc, makeLoopBlock)
-	return headers
-}
-
 // What is known about an induction variable while its loop is reduced.
 type inductionT struct {
 	loop       *loopBlockT // the loop's header
@@ -194,7 +187,7 @@ func (loop *loopBlockT) findInduction(i int) *inductionT {
 
 			return nil
 		}
-		step, isLiteral := literalInt(increment.Inputs[1])
+		step, isLiteral := LiteralInt(increment.Inputs[1])
 		if !isLiteral {
 			return nil
 		}
@@ -210,19 +203,6 @@ func (loop *loopBlockT) findInduction(i int) *inductionT {
 		return nil // loop invariant
 	}
 	return induction
-}
-
-// The value of 'node' if it is an integer literal that fits in an int64.
-func literalInt(node NodeT) (int64, bool) {
-	literal, isLiteral := node.(*LiteralNodeT)
-	if !isLiteral {
-		return 0, false
-	}
-	value, isConstant := literal.Value.(constant.Value)
-	if !isConstant || value.Kind() != constant.Int {
-		return 0, false
-	}
-	return constant.Int64Val(value)
 }
 
 // ----------------------------------------------------------------
@@ -326,27 +306,12 @@ func (induction *inductionT) isLoopInvariant(node NodeT) bool {
 	return linear != nil && linear.coefficient.isZero()
 }
 
-// Whether 'node' is a literal or a variable bound outside the call that
-// binds the loop lambda, which is the loop lambda's parent.  Such a
-// variable doesn't change in the loop and is in scope just before that
-// call.
-func (loop *loopBlockT) isBoundOutside(node NodeT) bool {
-	switch node := node.(type) {
-	case *LiteralNodeT:
-		return true
-	case *ReferenceNodeT:
-		binder := node.Variable.Binder
-		return binder == nil || !IsAncestor(binder, loop.Start.Parent())
-	}
-	return false
-}
-
 // 'node' as a linear function of the induction variable, or nil if it
 // isn't one.
 func (induction *inductionT) linearNode(node NodeT) *linearT {
 	switch node := node.(type) {
 	case *LiteralNodeT:
-		value, isInt := literalInt(node)
+		value, isInt := LiteralInt(node)
 		if isInt {
 			return &linearT{isConstant: true, value: value}
 		}
@@ -643,11 +608,4 @@ func (induction *inductionT) copyChain(
 	}
 	calls.InsertBefore(before)
 	return copies[Last(chain).Outputs[0]]
-}
-
-// Adds 'node' as a new last input of 'jump'.
-func addJumpInput(jump *CallNodeT, node NodeT) {
-	jump.Inputs = append(jump.Inputs, nil)
-	AttachInput(jump, len(jump.Inputs)-1, node)
-	MarkChanged(jump)
 }

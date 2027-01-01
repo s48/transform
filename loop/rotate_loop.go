@@ -220,19 +220,6 @@ func makeExit(arm *CallNodeT, uses []*VariableT, before *CallNodeT) *VariableT {
 	return exitVar
 }
 
-// Binds 'vart' to 'lambda' just before 'before'.  'primopName' is "let" or
-// "letrec".
-func bindLambda(
-	primopName string,
-	vart *VariableT,
-	lambda *CallNodeT,
-	before *CallNodeT,
-) {
-	calls := MakeCalls()
-	calls.BuildVarCall(primopName, vart, lambda)
-	calls.InsertBefore(before)
-}
-
 // A jump to 'lambdaVar' that passes 'args'.
 func makeJump(lambdaVar *VariableT, args []*VariableT) *CallNodeT {
 	inputs := []NodeT{MakeReferenceNode(lambdaVar)}

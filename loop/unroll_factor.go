@@ -155,10 +155,3 @@ func chainCopies(loopVar *VariableT, copies []*CallNodeT) {
 		bindLambda("let", next, copies[i+1], jump)
 	}
 }
-
-// The first jump to 'lambdaVar' that is in 'lambda'.
-func jumpIn(lambdaVar *VariableT, lambda *CallNodeT) *CallNodeT {
-	index := slices.IndexFunc(lambdaVar.Refs,
-		func(ref *ReferenceNodeT) bool { return IsAncestor(ref, lambda) })
-	return lambdaVar.Refs[index].Parent()
-}

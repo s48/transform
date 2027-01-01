@@ -62,6 +62,31 @@ func LiteralConstant(node NodeT) (constant.Value, bool) {
 	return value, isConstant
 }
 
+// The value of 'node' if it is an integer literal that fits in an int64.
+func LiteralInt(node NodeT) (int64, bool) {
+	value, isConstant := LiteralConstant(node)
+	if !isConstant || value.Kind() != constant.Int {
+		return 0, false
+	}
+	return constant.Int64Val(value)
+}
+
+// The value of 'node' as 64 bits, if it is an integer literal.  Subtracting
+// from an unsigned value is done by adding a literal that is too large for
+// an int64, which this makes negative.
+func LiteralWord(node NodeT) (int64, bool) {
+	value, isConstant := LiteralConstant(node)
+	if !isConstant || value.Kind() != constant.Int {
+		return 0, false
+	}
+	signed, isInt64 := constant.Int64Val(value)
+	if isInt64 {
+		return signed, true
+	}
+	unsigned, isUint64 := constant.Uint64Val(value)
+	return int64(unsigned), isUint64
+}
+
 // The type of the value of 'node', a literal or a variable reference.
 func ValueType(node NodeT) types.Type {
 	switch node := node.(type) {

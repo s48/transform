@@ -528,7 +528,7 @@ func (vector *vectorLoopT) changeLoop() {
 	// Each stepper adds or subtracts a constant, or that times an element
 	// size.
 	for _, stepper := range vector.steppers {
-		step, _ := literalWord(stepper.Inputs[1])
+		step, _ := LiteralWord(stepper.Inputs[1])
 		amount := length
 		if step != 1 {
 			calls := MakeCalls()
@@ -607,7 +607,7 @@ func (vector *vectorLoopT) startTotal(
 	zero := MakeLiteral(constant.MakeInt64(0), param.Type)
 	totals := calls.BuildCall("VectorSplat", param.Name, vectorType, zero,
 		vector.makeInt(int64(vector.lanes)))
-	value, isInt := literalWord(start)
+	value, isInt := LiteralWord(start)
 	if !(isInt && value == 0) {
 		totals = calls.BuildCall("VectorAccumulate", param.Name, vectorType, totals,
 			CopyNodeTree(start), vector.makeInt(1))

@@ -14,10 +14,8 @@
 package loop
 
 import (
-	"go/constant"
 	"go/token"
 	"math"
-	"slices"
 
 	. "github.com/s48/transform/cps"
 )
@@ -25,99 +23,6 @@ import (
 // A loop that is done more times than this is treated as if the number
 // weren't known.  This only limits how long the counting takes.
 const maxTripCount = 1 << 16
-
-// A test that is done on every trip through a loop and that compares a value
-// that is stepped with a limit that doesn't change.  Let p be the loop
-// lambda's parameter 'paramIndex'.  The jump back passes p + 'step' for it,
-// and the value that is tested is either p, and 'offset' is zero, or
-// p + 'step', and 'offset' is 'step'.
-type loopTestT struct {
-	call        *CallNodeT
-	testedIndex int // which input of 'call' is the value that is tested
-	// Which arm of 'call' goes on in the loop.  The arm isn't kept itself
-	// because it may be another of the loop's tests, which can be replaced.
-	armIndex   int
-	paramIndex int
-	offset     int64
-	step       int64
-	// The number of times that the loop is done if only this test leaves
-	// it, or zero if this isn't known.
-	trips int
-}
-
-// The input of the test that the tested value is compared with.
-func (test *loopTestT) limit() NodeT {
-	return test.call.Inputs[1-test.testedIndex]
-}
-
-// The loop's tests (see loopTestT).  The loop must have no loops in it.
-//
-// The loop must have only one jump back.  Each of the loop lambda's
-// parameters is matched with the argument that the jump passes for it, to
-// find those where:
-//   - The argument is the parameter plus a constant, the step.
-//   - Either the parameter or the argument is compared with a value that is
-//     bound outside the loop.
-//   - One arm of that test dominates the jump back, so that the test is done
-//     on every trip.  The other arm must then leave the loop, as it can't
-//     get to the jump back.
-//
-// It doesn't matter what other conditionals there are.  They might leave
-// the loop early, but until then the tests go the same way each time as
-// they would without them.
-func (loop *loopBlockT) findTests() []*loopTestT {
-	tests := []*loopTestT{}
-	if len(loop.BackEdges) != 1 {
-		return tests
-	}
-	jump := loop.BackEdges[0].End
-	for i, param := range loop.Start.Outputs {
-		if param == nil {
-			continue
-		}
-		base, step, isInt := splitOffset(jump.Inputs[i+1])
-		if !isInt || base != param || step == 0 {
-			continue
-		}
-		addTests := func(tested *VariableT, offset int64) {
-			for _, ref := range tested.Refs {
-				armIndex := loop.testArm(ref)
-				if armIndex == -1 {
-					continue
-				}
-				test := &loopTestT{
-					call:        ref.Parent(),
-					testedIndex: ref.Index(),
-					armIndex:    armIndex,
-					paramIndex:  i,
-					offset:      offset,
-					step:        step,
-				}
-				test.trips = test.countTrips(loop.entryArgument(i))
-				tests = append(tests, test)
-			}
-		}
-		addTests(param, 0)
-		addTests(jump.InputVariable(i+1), step)
-	}
-	return tests
-}
-
-// If 'tested' is an input of a test that is done on every trip through the
-// loop and that compares it with a value that is bound outside the loop,
-// this is the index of the test's arm that goes on in the loop.  Otherwise
-// it is -1.
-func (loop *loopBlockT) testArm(tested *ReferenceNodeT) int {
-	test := tested.Parent()
-	if CallComparison(test) == token.ILLEGAL || len(test.Next) != 2 ||
-		!loop.isBoundOutside(test.Inputs[1-tested.Index()]) {
-
-		return -1
-	}
-	return slices.IndexFunc(test.Next, func(arm *CallNodeT) bool {
-		return Dominates(arm.Block.(*loopBlockT), loop.BackEdges[0])
-	})
-}
 
 // The number of times that a loop with these tests is done each time that it
 // is entered, if it isn't left early, or zero if this isn't known.
@@ -194,8 +99,8 @@ func isOrdered(start NodeT, limit NodeT, offset int64, step int64, trips int) bo
 	if !isInteger {
 		return true
 	}
-	first, isLiteral := literalInt(start)
-	last, isLiteralLimit := literalInt(limit)
+	first, isLiteral := LiteralInt(start)
+	last, isLiteralLimit := LiteralInt(limit)
 	if !isLiteral || !isLiteralLimit {
 		return false
 	}
@@ -271,7 +176,7 @@ func splitOffset(node NodeT) (*VariableT, int64, bool) {
 		offset += added
 		node = vart.Binder.Inputs[0]
 	}
-	value, isInt := literalWord(node)
+	value, isInt := LiteralWord(node)
 	return nil, offset + value, isInt
 }
 
@@ -282,7 +187,7 @@ func addedConstant(call *CallNodeT) (int64, bool) {
 	if expression == NoExpression {
 		return 0, false
 	}
-	value, isInt := literalWord(call.Inputs[1])
+	value, isInt := LiteralWord(call.Inputs[1])
 	if !isInt {
 		return 0, false
 	}
@@ -295,20 +200,4 @@ func addedConstant(call *CallNodeT) (int64, bool) {
 		return value * k, true
 	}
 	return 0, false
-}
-
-// The value of 'node' as 64 bits, if it is an integer literal.  Subtracting
-// from an unsigned value is done by adding a literal that is too large for
-// an int64, which this makes negative.
-func literalWord(node NodeT) (int64, bool) {
-	value, isConstant := LiteralConstant(node)
-	if !isConstant || value.Kind() != constant.Int {
-		return 0, false
-	}
-	signed, isInt64 := constant.Int64Val(value)
-	if isInt64 {
-		return signed, true
-	}
-	unsigned, isUint64 := constant.Uint64Val(value)
-	return int64(unsigned), isUint64
 }

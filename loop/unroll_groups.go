@@ -129,33 +129,6 @@ func (loop *loopBlockT) unrollInGroups(
 	return copies[0]
 }
 
-// Whether 'test' can be used to unroll the loop in groups.  It must
-// be '<', and what is tested must be stepped towards the limit.  The jump
-// back must follow it with no other conditionals between them, as they are
-// both copied.  The step must be added by one call, which is copied to
-// compute the new limits.
-func (loop *loopBlockT) canGroup(test *loopTestT) bool {
-	jump := loop.BackEdges[0].End
-	param := loop.Start.Outputs[test.paramIndex]
-	// It goes on while the tested value is less than the limit, or is no
-	// more than it, if the value is input 0 and goes on in arm 0 or if
-	// neither is so.
-	isBelow := test.testedIndex == test.armIndex
-	return CallComparison(test.call) == token.LSS &&
-		isBelow == (0 < test.step) &&
-		armAbove(jump).Parent() == test.call &&
-		jump.InputVariable(test.paramIndex+1).Binder.InputVariable(0) == param
-}
-
-// The arm of a conditional that leads to 'call' with no other conditionals
-// after it.
-func armAbove(call *CallNodeT) *CallNodeT {
-	for len(call.Parent().Next) == 1 {
-		call = call.Parent()
-	}
-	return call
-}
-
 // The limit of 'test' minus 'count' times its step.  This is computed just
 // before the call that binds the loop's lambda, by a copy of the call that
 // adds the step.  That adds or subtracts a literal c, possibly multiplied by
@@ -165,7 +138,7 @@ func (loop *loopBlockT) limitBefore(test *loopTestT, count int) NodeT {
 		return CopyNodeTree(test.limit())
 	}
 	increment := loop.BackEdges[0].End.InputVariable(test.paramIndex + 1).Binder
-	c, _ := literalWord(increment.Inputs[1])
+	c, _ := LiteralWord(increment.Inputs[1])
 	literal := MakeLiteral(constant.MakeInt64(-int64(count)*c),
 		ValueType(increment.Inputs[1]))
 	WrapIntLiteral(literal)
@@ -251,22 +224,4 @@ func enterGroups(
 		CopyNodeTree(jump).(*CallNodeT))
 	calls.InsertBefore(jump)
 	ReplaceInput(jump.Inputs[0], MakeReferenceNode(groupVar))
-}
-
-// Adds a conditional to 'calls' that does the same comparison as 'test' on
-// copies of 'tested' and 'limit'.  Arm 'index' is whatever is added next and
-// the other one is 'other'.  The comparison goes to arm test.armIndex where
-// 'test' goes on in the loop.
-func (test *loopTestT) addTest(
-	calls *CallsT,
-	tested NodeT,
-	limit NodeT,
-	index int,
-	other *CallNodeT,
-) {
-	inputs := make([]any, 2)
-	inputs[test.testedIndex] = CopyNodeTree(tested)
-	inputs[1-test.testedIndex] = CopyNodeTree(limit)
-	calls.BuildTest(test.call.Primop, index, other, inputs...)
-	calls.SetLastSource(test.call.Source())
 }

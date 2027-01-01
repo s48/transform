@@ -200,18 +200,6 @@ func (loop *loopBlockT) findCounter(leaveIndex int) *counterT {
 	return nil
 }
 
-// The variable or literal that every jump into the loop passes for its
-// lambda's parameter 'index', or nil if they don't all pass the same one.
-func (loop *loopBlockT) entryArgument(index int) NodeT {
-	first := loop.Entries[0].End.Inputs[index+1]
-	for _, entry := range loop.Entries[1:] {
-		if !SameValue(first, entry.End.Inputs[index+1]) {
-			return nil
-		}
-	}
-	return first
-}
-
 // Finds the exits, which are the code in the loop's lambda that isn't part
 // of the loop.  Each exit is either an arm of a conditional or the jump
 // lambdas that are bound by one let or letrec.  'blocks' has all of the
