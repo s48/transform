@@ -54,10 +54,23 @@
 // guessed from the calls that compute what is passed, and the guesses are
 // checked when the jump is reached.
 //
+// A parameter can also be a running total that the loop adds to.  In V it is a
+// vector of totals, one for each lane, which are added together after the loop.
+// This works because the order that integers are added in doesn't matter.  In
+//
+//	(letrec ((L (lambda (x s)
+//	              (let* ((a (load x))
+//	                     (t (+ s a)))
+//	                (if (< x+1 limit) (jump L x+1 t) <leave, using t>)))))
+//	  ... (jump L x0 s0) ...)
+//
+// V gets a vector of zeros for s, with s0 added to the first lane, and t is
+// replaced by the sum of its lanes at the start of <leave>.
+//
 // Only simple loops are vectorized for now.  There can be no loops,
-// conditionals, or jumps in them, there must be one store, with the loads
-// before it, and every parameter must be stepped by a constant or not change,
-// which leaves out sums.
+// conditionals, or jumps in them, there can be only one store, with the loads
+// before it, and every parameter must be stepped by a constant, be a total, or
+// not change.
 
 package loop
 
@@ -100,7 +113,10 @@ func VectorizeLoops(top *CallNodeT, intType types.Type, uintType types.Type) boo
 				}
 				vector.intType = intType
 				vector.uintType = uintType
-				scalars.Add(vector.vectorize(blocks))
+				scalar := vector.vectorize(blocks)
+				if scalar != nil {
+					scalars.Add(scalar)
+				}
 				change = true
 				break // 'blocks' is now out of date
 			}
@@ -168,7 +184,7 @@ func (loop *loopBlockT) findVectorLoop() *vectorLoopT {
 	}
 	vector.test = tests[index]
 	if !(vector.planParameters() && vector.planCalls(lambda.Next[0]) &&
-		vector.storeParameterIndex != -1 && vector.removeKnownLoads()) {
+		0 < len(vector.calls) && vector.removeKnownLoads()) {
 
 		return nil
 	}
@@ -176,15 +192,18 @@ func (loop *loopBlockT) findVectorLoop() *vectorLoopT {
 }
 
 // Guesses the statuses of the loop lambda's parameters from what the jump back
-// passes for them.  Returns false if there is one whose status isn't known.
+// passes for them.  Any that isn't the parameter itself plus a constant is
+// guessed to be a total.  Returns false if there is one that has no status.
 func (vector *vectorLoopT) planParameters() bool {
 	jump := vector.loop.BackEdges[0].End
 	for i, param := range vector.loop.Start.Outputs {
-		base, step, isInt := splitOffset(jump.Inputs[i+1])
-		if !(param != nil && isInt && base == param) {
+		if param == nil {
 			return false
 		}
-		if step == 0 {
+		base, step, isInt := splitOffset(jump.Inputs[i+1])
+		if !(isInt && base == param) {
+			vector.statuses[param] = VectorStatusT{Kind: TotalValue, Total: param}
+		} else if step == 0 {
 			vector.statuses[param] = VectorStatusT{Kind: UniformValue}
 		} else {
 			vector.statuses[param] = VectorStatusT{Kind: SteppedValue, Step: step}
@@ -198,7 +217,10 @@ func (vector *vectorLoopT) planParameters() bool {
 // vectorized.
 //
 // The only conditional that is allowed for now is the one that counts the
-// trips.  The other ones might go different ways for different lanes.
+// trips.  The other ones might go different ways for different lanes.  The only
+// calls allowed after it in the loop are those that step the parameters.  Any
+// others aren't done on the last trip, and in the new loop the last trip would
+// have to do them for all but the last of its lanes.
 func (vector *vectorLoopT) planCalls(call *CallNodeT) bool {
 	if !IsInLoop(call.Block.(*loopBlockT), vector.loop) {
 		return vector.canLeaveTo(call)
@@ -211,7 +233,9 @@ func (vector *vectorLoopT) planCalls(call *CallNodeT) bool {
 			vector.planCall(call)) &&
 			vector.planCalls(call.Next[0])
 	default:
-		return call == vector.test.call && Every(vector.planCalls, call.Next)
+		count := len(vector.calls)
+		return call == vector.test.call && Every(vector.planCalls, call.Next) &&
+			len(vector.calls) == count
 	}
 }
 
@@ -269,8 +293,12 @@ func (vector *vectorLoopT) planCall(call *CallNodeT) bool {
 
 		return false
 	}
+	status := VectorStatusT{Kind: VectorValue}
+	if vectorCall.TotalIndex != -1 {
+		status = vector.status(call.Inputs[vectorCall.TotalIndex])
+	}
 	for _, output := range call.Outputs {
-		vector.statuses[output] = VectorStatusT{Kind: VectorValue}
+		vector.statuses[output] = status
 	}
 	vector.calls = append(vector.calls, plannedCallT{call, vectorCall})
 	return true
@@ -297,11 +325,30 @@ func (vector *vectorLoopT) planAddress(call *CallNodeT, i int) bool {
 // values from the loop that will be the same after the last trip through the
 // new loop as they were after the last one through the original.  A
 // SteppedValue isn't, as that is now the value for the last trip's first lane.
+// A total is once its lanes have been added together, but only if it is what
+// would be passed to the next trip, as otherwise it has some of what was added
+// on the last trip, for all of the lanes, and not the rest.
 func (vector *vectorLoopT) canLeaveTo(arm *CallNodeT) bool {
 	return Every(func(vart *VariableT) bool {
 		status, isInLoop := vector.statuses[vart]
-		return !isInLoop || status.Kind == UniformValue || status.Kind == NextValue
+		if !isInLoop {
+			return true
+		}
+		switch status.Kind {
+		case UniformValue, NextValue:
+			return true
+		case TotalValue:
+			return vart == vector.nextTotal(status.Total)
+		}
+		return false
 	}, FreeVariables(arm))
+}
+
+// The variable that the jump back passes for 'param', a parameter that is a
+// total.
+func (vector *vectorLoopT) nextTotal(param *VariableT) *VariableT {
+	index := slices.Index(vector.loop.Start.Outputs, param)
+	return vector.loop.BackEdges[0].End.InputVariable(index + 1)
 }
 
 // Whether what 'jump', the jump back, passes for the loop lambda's parameters
@@ -312,6 +359,13 @@ func (vector *vectorLoopT) matchesStart(jump *CallNodeT) bool {
 		status := vector.statuses[param]
 		if status.Kind == UniformValue {
 			if !IsVarReferenceNode(arg, param) {
+				return false
+			}
+			continue
+		}
+		if status.Kind == TotalValue {
+			// The total has to be this parameter's own and not another's.
+			if vector.status(arg) != status {
 				return false
 			}
 			continue
@@ -354,6 +408,10 @@ func (vector *vectorLoopT) canCount(test *loopTestT) bool {
 // the same on every trip, as both addresses are stepped by the same
 // amount.
 func (vector *vectorLoopT) removeKnownLoads() bool {
+	if vector.storeParameterIndex == -1 {
+		vector.loadParameterIndexes = nil
+		return true
+	}
 	unknown := []int{}
 	store := vector.loop.entryArgument(vector.storeParameterIndex)
 	for _, index := range vector.loadParameterIndexes {
@@ -373,23 +431,34 @@ func (vector *vectorLoopT) removeKnownLoads() bool {
 	return true
 }
 
+// Whether the new loop can be used every time the loop is entered, with nothing
+// to test first.  The original loop is then not needed.
+func (vector *vectorLoopT) isAlwaysUsed() bool {
+	return vector.test.trips != 0 && len(vector.loadParameterIndexes) == 0
+}
+
 // Vectorizes the loop.  Its lambda is used for the new loop, and the lambda
-// for a copy of the original is returned.  'blocks' has all of the blocks in
-// the loop's procedure, as FindLoopBlocks returns them.
+// for a copy of the original is returned, or nil if there is no need for one.
+// 'blocks' has all of the blocks in the loop's procedure, as FindLoopBlocks
+// returns them.
 func (vector *vectorLoopT) vectorize(blocks []*loopBlockT) *CallNodeT {
 	loop := vector.loop
 	lambda := loop.Start
 	loop.moveExits(loop.findExits(blocks))
 
-	scalar := CopyNodeTree(lambda).(*CallNodeT)
-	scalarVar := MakeVariable(lambda.Name, nil)
-	scalarJump := jumpIn(LambdaBinding(lambda), scalar)
-	ReplaceInput(scalarJump.Inputs[0], MakeReferenceNode(scalarVar))
-	letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{scalarVar})
-	letrec.Inputs = make([]NodeT, 1)
-	InsertCallParent(lambda.Parent(), letrec)
-	AttachLambda(letrec, 0, scalar)
-	MarkChanged(letrec)
+	var scalar *CallNodeT
+	var scalarVar *VariableT
+	if !vector.isAlwaysUsed() {
+		scalar = CopyNodeTree(lambda).(*CallNodeT)
+		scalarVar = MakeVariable(lambda.Name, nil)
+		scalarJump := jumpIn(LambdaBinding(lambda), scalar)
+		ReplaceInput(scalarJump.Inputs[0], MakeReferenceNode(scalarVar))
+		letrec := MakeCall(LookupPrimop("letrec"), []*VariableT{scalarVar})
+		letrec.Inputs = make([]NodeT, 1)
+		InsertCallParent(lambda.Parent(), letrec)
+		AttachLambda(letrec, 0, scalar)
+		MarkChanged(letrec)
+	}
 
 	// The entries use copies of the steppers, so they are done first.
 	for _, entry := range loop.Entries {
@@ -399,11 +468,39 @@ func (vector *vectorLoopT) vectorize(blocks []*loopBlockT) *CallNodeT {
 	return scalar
 }
 
+// The type of 'param', a parameter that is a total, in the new loop.
+func (vector *vectorLoopT) totalType(param *VariableT) types.Type {
+	next := vector.nextTotal(param)
+	index := slices.IndexFunc(vector.calls, func(planned plannedCallT) bool {
+		return planned.call == next.Binder
+	})
+	return vector.calls[index].vectorCall.OutputType
+}
+
 // Changes the loop to be the vector version.
 func (vector *vectorLoopT) changeLoop() {
 	loop := vector.loop
 	lambda := loop.Start
 	jump := loop.BackEdges[0].End
+
+	// The totals become vectors, and the calls after the loop use the sums of
+	// their lanes.
+	for _, param := range lambda.Outputs {
+		if vector.statuses[param].Kind != TotalValue {
+			continue
+		}
+		next := vector.nextTotal(param)
+		leaving := vector.test.call.Next[1-vector.test.armIndex]
+		sum := ReplaceReferences(leaving, []*VariableT{next})[0]
+		if 0 < len(sum.Refs) {
+			add := MakeCall(LookupPrimop("VectorSum"), []*VariableT{sum},
+				MakeReferenceNode(next), vector.makeInt(int64(vector.lanes)))
+			add.SetSource(leaving.Source())
+			InsertCallParent(leaving, add)
+		}
+		param.Type = vector.totalType(param)
+	}
+
 	count := MakeVariable("count", vector.intType)
 	count.Binder = lambda
 	lambda.Outputs = append(lambda.Outputs, count)
@@ -415,6 +512,11 @@ func (vector *vectorLoopT) changeLoop() {
 		call.Primop = planned.vectorCall.Primop
 		for _, output := range call.Outputs {
 			output.Type = planned.vectorCall.OutputType
+		}
+		if 0 < planned.vectorCall.TotalIndex {
+			total := DetachInput(call.Inputs[planned.vectorCall.TotalIndex])
+			RemoveNullInputs(call, len(call.Inputs)-1)
+			InsertInput(call, 0, total)
 		}
 		InsertInput(call, len(call.Inputs), MakeReferenceNode(length))
 		MarkChanged(call)
@@ -448,8 +550,11 @@ func (vector *vectorLoopT) changeLoop() {
 // the vector loop can't be used, or if there is only one trip.
 func (vector *vectorLoopT) enter(jump *CallNodeT, scalarVar *VariableT) {
 	test := vector.test
-	toScalar := CopyNodeTree(jump).(*CallNodeT)
-	ReplaceInput(toScalar.Inputs[0], MakeReferenceNode(scalarVar))
+	var toScalar *CallNodeT // a jump to the original loop, if that is needed
+	if scalarVar != nil {
+		toScalar = CopyNodeTree(jump).(*CallNodeT)
+		ReplaceInput(toScalar.Inputs[0], MakeReferenceNode(scalarVar))
+	}
 	if test.trips != 0 {
 		addJumpInput(jump, vector.makeInt(int64(test.trips)))
 	} else {
@@ -476,9 +581,31 @@ func (vector *vectorLoopT) enter(jump *CallNodeT, scalarVar *VariableT) {
 			MakeLiteral(constant.MakeInt64(vector.vectorSize()-1), vector.uintType))
 		insertTest(jump, conflicts, 1, CopyNodeTree(toScalar).(*CallNodeT))
 	}
-	if test.trips != 0 {
-		Erase(toScalar)
+	if test.trips != 0 && toScalar != nil {
+		Erase(toScalar) // only copies of it were used
 	}
+	for i, param := range vector.loop.Start.Outputs {
+		if vector.statuses[param].Kind == TotalValue {
+			vector.enterTotal(jump, i+1, param)
+		}
+	}
+}
+
+// 'jump' is a jump to the loop from outside it that passes the start of a total
+// for 'param', as its input 'i'.  Replaces that with a vector that has it in the
+// first lane and zeros in the others.
+func (vector *vectorLoopT) enterTotal(jump *CallNodeT, i int, param *VariableT) {
+	start := CopyNodeTree(jump.Inputs[i])
+	vectorType := vector.totalType(param)
+	zero := MakeLiteral(constant.MakeInt64(0), param.Type)
+	totals := insertCall(jump, "VectorSplat", param.Name, vectorType,
+		zero, vector.makeInt(int64(vector.lanes)))
+	value, isInt := literalWord(start)
+	if !(isInt && value == 0) {
+		totals = insertCall(jump, "VectorAccumulate", param.Name, vectorType,
+			MakeReferenceNode(totals), start, vector.makeInt(1))
+	}
+	ReplaceInput(jump.Inputs[i], MakeReferenceNode(totals))
 }
 
 // The value that the loop's test compares with its limit on the first trip

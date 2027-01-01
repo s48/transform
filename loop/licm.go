@@ -18,6 +18,9 @@
 // have been done, and moving it would do it anyway.  A call that
 // allocates must stay, as each time around the loop gets a new object.
 //
+// A call whose output has a type that stays in loops, as vectors do, is never
+// moved (see StaysInLoopTypeT).
+//
 // A call that reads memory, and has no other side effects, is moved if
 // nothing in the loop writes, so that it reads the same values each
 // time around.  Reading may fault, as a read through a nil pointer
@@ -119,28 +122,32 @@ func (loop *loopBlockT) hoistInvariants() {
 }
 
 // Whether 'call', which is in one of the loop's blocks, can be done
-// before the loop wherever it is in the loop: it is not a lambda, it has
-// one next call, it has no side effects, and its inputs are literals or
-// variables bound outside the call that binds the loop lambda.
+// before the loop wherever it is in the loop: it has no side effects, and
+// canMove is true of it.
 func (loop *loopBlockT) isInvariant(call *CallNodeT) bool {
-	return call.SideEffects() == 0 && loop.hasInvariantInputs(call)
+	return call.SideEffects() == 0 && loop.canMove(call)
 }
 
 // Whether 'call', which is in one of the loop's blocks, is a read that
 // gives the same values each time around the loop if nothing in the loop
-// writes: it is not a lambda, it has one next call, its only side effect
-// is reading state, and its inputs are literals or variables bound
-// outside the call that binds the loop lambda.
+// writes: its only side effect is reading state, and canMove is true of it.
 func (loop *loopBlockT) isInvariantRead(call *CallNodeT) bool {
-	return call.SideEffects() == ReadsState && loop.hasInvariantInputs(call)
+	return call.SideEffects() == ReadsState && loop.canMove(call)
 }
 
-// Whether 'call' is not a lambda, has one next call, and has only inputs
-// that are literals or variables bound outside the call that binds the
-// loop lambda.
-func (loop *loopBlockT) hasInvariantInputs(call *CallNodeT) bool {
+// Whether 'call' can be moved out of the loop if its side effects allow it: it
+// is not a lambda, it has one next call, its inputs are literals or variables
+// bound outside the call that binds the loop lambda, and none of its outputs has
+// a type that stays in loops.
+func (loop *loopBlockT) canMove(call *CallNodeT) bool {
 	if call.IsLambda() || len(call.Next) != 1 {
 		return false
+	}
+	for _, output := range call.Outputs {
+		_, staysInLoop := output.Type.(StaysInLoopTypeT)
+		if staysInLoop {
+			return false
+		}
 	}
 	for _, input := range call.Inputs {
 		if !loop.isBoundOutside(input) {

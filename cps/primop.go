@@ -159,6 +159,9 @@ func CallComparison(call *CallNodeT) token.Token {
 type VectorStatusT struct {
 	Kind VectorKindT
 	Step int64 // only for SteppedValue and NextValue
+	// Only for TotalValue.  The parameter of the loop's lambda that has the
+	// total at the start of each trip.
+	Total *VariableT
 }
 
 type VectorKindT int
@@ -177,6 +180,12 @@ const (
 	NextValue
 	// The value is a vector, with a separate value in each lane.
 	VectorValue
+	// The value is a vector that has part of a running total in each lane.  The
+	// parts are added together after the loop, which gives the same total as
+	// adding everything in order would.  As no lane has what the total would
+	// have been in the original loop, all that can be done with it in the loop is
+	// to add to it.
+	TotalValue
 )
 
 // Primops with calls that a vector primop can do for several trips through a
@@ -190,15 +199,18 @@ type VectorizablePrimopT interface {
 // How to do a call for several trips at once.  The vector call has the same
 // inputs as the original with one more at the end, which is the number of
 // lanes to use.  Those that are UniformValues are still scalars.  Its output,
-// if it has one, is a VectorValue.
+// if it has one, is a VectorValue or, if it adds to a total, a TotalValue.
 type VectorCallT struct {
 	Primop     PrimopT
 	OutputType types.Type // nil if there is no output
 	// The index of the input that is the address of the first element, for
 	// a load or a store, or -1.  The other elements follow that one.
 	AddressIndex int
-	ElementSize  int // the number of bytes in an element
-	Lanes        int // the largest number of lanes that there can be
+	// The index of the input that is a TotalValue that the call adds to, or -1.
+	// This is the vector call's first input.
+	TotalIndex  int
+	ElementSize int // the number of bytes in an element
+	Lanes       int // the largest number of lanes that there can be
 }
 
 // How to do 'call' for several trips at once, or nil if it can't be (see
@@ -209,6 +221,15 @@ func VectorCall(call *CallNodeT, inputs []VectorStatusT) *VectorCallT {
 		return nil
 	}
 	return primop.VectorCall(call, inputs)
+}
+
+// A back end's vector types implement this.  Loop-invariant code motion doesn't
+// move calls that produce values of these types.  A moved call's output is live
+// throughout the loop, and vectors can't be spilled, so moving one is only safe
+// if nothing in the loop, or between the moved call and the loop, changes the
+// vector registers, and if there are enough of them.  None of that is checked.
+type StaysInLoopTypeT interface {
+	StaysInLoop()
 }
 
 var PrimopTable = map[string]PrimopT{}
